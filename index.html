@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>G0845 : Guard Memory</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="viewport">
+    <div class="game-shell" id="game-shell">
+      <canvas
+        id="game-canvas"
+        width="960"
+        height="540"
+        aria-label="G0845 Guard Memory game canvas"
+      ></canvas>
+
+      <!-- Minimal HUD shown during active gameplay -->
+      <header class="hud hidden" id="hud" aria-live="polite">
+        <div class="hud-item">
+          <span class="hud-label">UNIT</span>
+          <span class="hud-value">G0845</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">STATUS</span>
+          <span class="hud-value" id="hud-status">STANDBY</span>
+        </div>
+      </header>
+
+      <!-- Title Screen Overlay -->
+      <section class="overlay" id="title-screen" aria-label="Title screen">
+        <div class="title-card">
+          <p class="eyebrow">SECTOR 08 // MEMORY PROTOCOL</p>
+          <h1 class="game-title">
+            <span class="title-code">G0845</span>
+            <span class="title-name">Guard Memory</span>
+          </h1>
+          <p class="tagline">
+            Hold the perimeter. Remember the sequence. Protect the core.
+          </p>
+          <button type="button" class="btn-primary" id="start-btn">
+            Start Game
+          </button>
+          <p class="hint">Press <kbd>Enter</kbd> or <kbd>Space</kbd> to begin</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="game.js"></script>
+</body>
+</html>
