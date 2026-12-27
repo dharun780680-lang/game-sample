@@ -66,6 +66,8 @@
   const GameState = Object.freeze({
     TITLE: "TITLE",
     PLAYING: "PLAYING",
+    COMPLETE: "COMPLETE",
+    CAUGHT: "CAUGHT",
   });
 
   const GuardState = Object.freeze({
@@ -86,6 +88,11 @@
   const stealthFill = document.getElementById("stealth-fill");
   const hudToast = document.getElementById("hud-toast");
   const startBtn = document.getElementById("start-btn");
+  const levelCompleteScreen = document.getElementById("level-complete-screen");
+  const completeStats = document.getElementById("complete-stats");
+  const replayBtn = document.getElementById("replay-btn");
+  const caughtScreen = document.getElementById("caught-screen");
+  const retryBtn = document.getElementById("retry-btn");
 
   const state = {
     mode: GameState.TITLE,
@@ -827,12 +834,156 @@
     }
   }
 
+  // Level 1 objectives: Security Access Card & Extraction Exit
+  const accessCard = {
+    x: 13.5 * TILE_SIZE,
+    y: 13.5 * TILE_SIZE,
+    radius: 10,
+    collected: false,
+  };
+
+  const exitZone = {
+    x: 29.5 * TILE_SIZE,
+    y: 15.5 * TILE_SIZE,
+    radius: 15,
+  };
+
+  function resetLevel() {
+    player.x = 2.5 * TILE_SIZE;
+    player.y = 4.5 * TILE_SIZE;
+    player.vx = 0;
+    player.vy = 0;
+    player.angle = 0;
+    player.isMoving = false;
+    player.isHidden = false;
+    player.isHidingInSpot = false;
+    player.activeSpot = null;
+    player.nearbySpot = null;
+    player.revealed = false;
+    player.noiseLabel = "SILENT";
+
+    accessCard.collected = false;
+    soundRipples.length = 0;
+
+    for (const guard of guards) {
+      const start = guard.waypoints[0];
+      guard.x = start.x;
+      guard.y = start.y;
+      guard.angle = 0;
+      guard.waypointIndex = 1 % guard.waypoints.length;
+      guard.patrolDir = 1;
+      guard.state = GuardState.PATROLLING;
+      guard.stateTimer = 0;
+      guard.pauseTimer = 0;
+      clearGuardMemory(guard);
+    }
+
+    state.playTime = 0;
+    state.score = 0;
+    state.tutorialStep = 0;
+    state.tutorialDone = false;
+    state.objectiveText = "GET CARD";
+    state.mode = GameState.PLAYING;
+    levelCompleteScreen.classList.add("hidden");
+    caughtScreen.classList.add("hidden");
+    hud.classList.remove("hidden");
+    showNotification("LEVEL 1: COLLECT THE ACCESS CARD", "info", 3.2);
+  }
+
+  function updateObjectives() {
+    if (!accessCard.collected) {
+      const dCard = Math.hypot(player.x - accessCard.x, player.y - accessCard.y);
+      if (dCard <= player.radius + accessCard.radius + 4) {
+        accessCard.collected = true;
+        state.score += 300;
+        state.objectiveText = "REACH EXIT";
+        showNotification("ACCESS CARD ACQUIRED! REACH THE EXIT (+300)", "hidden", 3.2);
+      }
+    } else {
+      const dExit = Math.hypot(player.x - exitZone.x, player.y - exitZone.y);
+      if (dExit <= player.radius + exitZone.radius + 2) {
+        state.mode = GameState.COMPLETE;
+        state.score += 500;
+        if (completeStats) {
+          completeStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")}`;
+        }
+        levelCompleteScreen.classList.remove("hidden");
+        hud.classList.add("hidden");
+        return;
+      }
+    }
+
+    // Check if a chasing guard catches the player
+    for (const guard of guards) {
+      if (guard.state !== GuardState.CHASING) continue;
+      if (player.isHidden && !player.revealed) continue;
+      const dist = Math.hypot(player.x - guard.x, player.y - guard.y);
+      if (dist <= player.radius + guard.radius + 3) {
+        state.mode = GameState.CAUGHT;
+        caughtScreen.classList.remove("hidden");
+        hud.classList.add("hidden");
+        return;
+      }
+    }
+  }
+
+  function drawObjectives() {
+    const pulse = (Math.sin(state.elapsed * 3.8) + 1) * 0.5;
+
+    // Exit extraction zone
+    ctx.save();
+    ctx.translate(exitZone.x, exitZone.y);
+    const unlocked = accessCard.collected;
+    ctx.fillStyle = unlocked
+      ? `rgba(16, 185, 129, ${0.18 + pulse * 0.16})`
+      : "rgba(239, 68, 68, 0.12)";
+    ctx.strokeStyle = unlocked
+      ? `rgba(52, 211, 153, ${0.65 + pulse * 0.3})`
+      : "rgba(248, 113, 113, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, exitZone.radius + pulse * 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = "700 8px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = unlocked ? "#6ee7b7" : "#fca5a5";
+    ctx.fillText(unlocked ? "EXIT" : "LOCKED", 0, 0);
+    ctx.restore();
+
+    // Access Card collectible
+    if (!accessCard.collected) {
+      ctx.save();
+      ctx.translate(accessCard.x, accessCard.y);
+
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.35 + pulse * 0.4})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, accessCard.radius + 4 + pulse * 3, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Card silhouette
+      ctx.fillStyle = "#38bdf8";
+      ctx.strokeStyle = "#e0f2fe";
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-8, -5.5, 16, 11);
+      ctx.strokeRect(-8, -5.5, 16, 11);
+      // Card chip stripe
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillRect(-5.5, -2.5, 4, 3);
+      ctx.restore();
+    }
+  }
+
   function update(dt) {
     state.elapsed += dt;
     if (state.mode === GameState.PLAYING) {
       updatePlayer(dt);
       updateSoundRipples(dt);
       updateGuards(dt);
+      updateObjectives();
       updateHud(dt);
     }
   }
@@ -1440,12 +1591,15 @@
   function render() {
     ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     drawFacility();
-    if (state.mode === GameState.PLAYING) {
+    if (state.mode !== GameState.TITLE) {
+      drawObjectives();
       drawSoundRipples();
       drawMemoryMarkers();
       drawGuards();
       drawPlayer();
-      drawHidingPrompt();
+      if (state.mode === GameState.PLAYING) {
+        drawHidingPrompt();
+      }
     }
     drawArenaLegend();
   }
@@ -1482,6 +1636,8 @@
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", resetKeys);
     startBtn.addEventListener("click", startGame);
+    if (replayBtn) replayBtn.addEventListener("click", resetLevel);
+    if (retryBtn) retryBtn.addEventListener("click", resetLevel);
 
     render();
     state.rafId = requestAnimationFrame(loop);

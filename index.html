@@ -71,6 +71,35 @@
           <p class="hint">Press <kbd>Enter</kbd> or <kbd>Space</kbd> to begin</p>
         </div>
       </section>
+      <!-- Level Complete Overlay -->
+      <section class="overlay hidden" id="level-complete-screen" aria-label="Level complete">
+        <div class="title-card">
+          <p class="eyebrow">SECTOR 01 // EXTRACTED</p>
+          <h2 class="game-title">
+            <span class="title-code">Level Complete</span>
+            <span class="title-name">Access Secured</span>
+          </h2>
+          <p class="tagline" id="complete-stats">Time: 00:00 &bull; Score: 0000</p>
+          <button type="button" class="btn-primary" id="replay-btn">
+            Play Again
+          </button>
+        </div>
+      </section>
+
+      <!-- Caught / Game Over Overlay -->
+      <section class="overlay hidden" id="caught-screen" aria-label="Caught by guard">
+        <div class="title-card">
+          <p class="eyebrow">SECURITY BREACH</p>
+          <h2 class="game-title">
+            <span class="title-code">Caught!</span>
+            <span class="title-name">Unit Compromised</span>
+          </h2>
+          <p class="tagline">A guard intercepted you before reaching extraction.</p>
+          <button type="button" class="btn-primary" id="retry-btn">
+            Retry Level
+          </button>
+        </div>
+      </section>
     </div>
   </main>
 
