@@ -68,6 +68,12 @@
     PLAYING: "PLAYING",
   });
 
+  const GuardState = Object.freeze({
+    PATROLLING: "PATROLLING",
+    INVESTIGATING: "INVESTIGATING",
+    CHASING: "CHASING",
+  });
+
   const canvas = document.getElementById("game-canvas");
   const ctx = canvas.getContext("2d");
   const titleScreen = document.getElementById("title-screen");
@@ -107,6 +113,77 @@
     inRestricted: false,
   };
 
+  function createGuard({ id, waypoints, patrolSpeed = 62, loop = false, startIndex = 0 }) {
+    const start = waypoints[startIndex];
+    return {
+      id,
+      x: start.x * TILE_SIZE,
+      y: start.y * TILE_SIZE,
+      radius: 9,
+      angle: 0,
+      walkCycle: 0,
+      isMoving: false,
+      state: GuardState.PATROLLING,
+      waypoints: waypoints.map((pt) => ({ x: pt.x * TILE_SIZE, y: pt.y * TILE_SIZE })),
+      waypointIndex: (startIndex + 1) % waypoints.length,
+      patrolDir: 1,
+      loop,
+      patrolSpeed,
+      investigateSpeed: patrolSpeed * 1.15,
+      chaseSpeed: patrolSpeed * 1.65,
+      visionRange: 135,
+      visionHalfAngle: Math.PI * 0.24,
+      memory: {
+        x: null,
+        y: null,
+        timestamp: 0,
+        hasPosition: false,
+      },
+      targetX: null,
+      targetY: null,
+      stateTimer: 0,
+      pauseTimer: 0,
+    };
+  }
+
+  const guards = [
+    createGuard({
+      id: "G-01",
+      waypoints: [
+        { x: 2.5, y: 7.5 },
+        { x: 16.5, y: 7.5 },
+      ],
+      patrolSpeed: 64,
+    }),
+    createGuard({
+      id: "G-02",
+      waypoints: [
+        { x: 16.5, y: 10.5 },
+        { x: 2.5, y: 10.5 },
+      ],
+      patrolSpeed: 60,
+    }),
+    createGuard({
+      id: "G-03",
+      waypoints: [
+        { x: 19.5, y: 6.5 },
+        { x: 25.5, y: 6.5 },
+        { x: 25.5, y: 11.5 },
+        { x: 19.5, y: 11.5 },
+      ],
+      patrolSpeed: 56,
+      loop: true,
+    }),
+    createGuard({
+      id: "G-04",
+      waypoints: [
+        { x: 29.5, y: 2.5 },
+        { x: 29.5, y: 15.5 },
+      ],
+      patrolSpeed: 58,
+    }),
+  ];
+
   /**
    * Configure the canvas backing store for sharp HiDPI rendering
    * while keeping all drawing logic in the fixed 960x540 coordinate space.
@@ -126,6 +203,29 @@
     hudStatus.textContent = "ACTIVE";
   }
 
+  function setKeyState(code, isPressed) {
+    switch (code) {
+      case "KeyW":
+      case "ArrowUp":
+        keys.up = isPressed;
+        return true;
+      case "KeyS":
+      case "ArrowDown":
+        keys.down = isPressed;
+        return true;
+      case "KeyA":
+      case "ArrowLeft":
+        keys.left = isPressed;
+        return true;
+      case "KeyD":
+      case "ArrowRight":
+        keys.right = isPressed;
+        return true;
+      default:
+        return false;
+    }
+  }
+
   function handleKeyDown(event) {
     if (
       state.mode === GameState.TITLE &&
@@ -133,11 +233,272 @@
     ) {
       event.preventDefault();
       startGame();
+      return;
+    }
+
+    if (setKeyState(event.code, true)) {
+      event.preventDefault();
+    }
+  }
+
+  function handleKeyUp(event) {
+    setKeyState(event.code, false);
+  }
+
+  function resetKeys() {
+    keys.up = false;
+    keys.down = false;
+    keys.left = false;
+    keys.right = false;
+  }
+
+  function updatePlayer(dt) {
+    let inputX = 0;
+    let inputY = 0;
+    if (keys.left) inputX -= 1;
+    if (keys.right) inputX += 1;
+    if (keys.up) inputY -= 1;
+    if (keys.down) inputY += 1;
+
+    // Normalize diagonal input so diagonal speed matches cardinal speed
+    const inputLen = Math.hypot(inputX, inputY);
+    if (inputLen > 0) {
+      inputX /= inputLen;
+      inputY /= inputLen;
+      player.vx += inputX * player.accel * dt;
+      player.vy += inputY * player.accel * dt;
+
+      // Clamp max velocity
+      const speed = Math.hypot(player.vx, player.vy);
+      if (speed > player.speed) {
+        player.vx = (player.vx / speed) * player.speed;
+        player.vy = (player.vy / speed) * player.speed;
+      }
+    } else {
+      // Smooth deceleration
+      const speed = Math.hypot(player.vx, player.vy);
+      if (speed > 0) {
+        const drop = player.friction * dt;
+        const nextSpeed = Math.max(0, speed - drop);
+        const ratio = nextSpeed / speed;
+        player.vx *= ratio;
+        player.vy *= ratio;
+      }
+    }
+
+    // Axis-separated movement for smooth wall sliding
+    const nextX = player.x + player.vx * dt;
+    if (!isPositionBlocked(nextX, player.y, player.radius)) {
+      player.x = nextX;
+    } else {
+      player.vx = 0;
+    }
+
+    const nextY = player.y + player.vy * dt;
+    if (!isPositionBlocked(player.x, nextY, player.radius)) {
+      player.y = nextY;
+    } else {
+      player.vy = 0;
+    }
+
+    // Strict arena boundary clamp
+    clampToArena(player, player.radius);
+
+    // Directional facing & walk cycle animation
+    const currentSpeed = Math.hypot(player.vx, player.vy);
+    player.isMoving = currentSpeed > 8;
+    if (player.isMoving) {
+      const targetAngle = Math.atan2(player.vy, player.vx);
+      let diff = targetAngle - player.angle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      player.angle += diff * Math.min(1, dt * 14);
+      player.walkCycle += dt * (currentSpeed * 0.085);
+    }
+
+    // Check current tile status (hiding / restricted)
+    const col = Math.floor(player.x / TILE_SIZE);
+    const row = Math.floor(player.y / TILE_SIZE);
+    const currentTile = getTileAt(col, row);
+    player.isHidden = currentTile === Tile.HIDE;
+    player.inRestricted = currentTile === Tile.RESTRICTED;
+
+    if (player.isHidden) {
+      hudStatus.textContent = "HIDDEN";
+    } else if (player.inRestricted) {
+      hudStatus.textContent = "RESTRICTED";
+    } else {
+      hudStatus.textContent = "ACTIVE";
+    }
+  }
+
+  function normalizeAngle(angle) {
+    while (angle > Math.PI) angle -= Math.PI * 2;
+    while (angle < -Math.PI) angle += Math.PI * 2;
+    return angle;
+  }
+
+  function rotateToward(current, target, rate, dt) {
+    const diff = normalizeAngle(target - current);
+    return current + diff * Math.min(1, dt * rate);
+  }
+
+  function hasLineOfSight(x1, y1, x2, y2) {
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const steps = Math.ceil(dist / 10);
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const sx = x1 + (x2 - x1) * t;
+      const sy = y1 + (y2 - y1) * t;
+      const col = Math.floor(sx / TILE_SIZE);
+      const row = Math.floor(sy / TILE_SIZE);
+      if (isSolidTile(getTileAt(col, row))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function canGuardSeePlayer(guard) {
+    if (player.isHidden) return false;
+    const dx = player.x - guard.x;
+    const dy = player.y - guard.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > guard.visionRange) return false;
+
+    const angleToPlayer = Math.atan2(dy, dx);
+    const diff = Math.abs(normalizeAngle(angleToPlayer - guard.angle));
+    if (diff > guard.visionHalfAngle) return false;
+
+    return hasLineOfSight(guard.x, guard.y, player.x, player.y);
+  }
+
+  function advanceGuardWaypoint(guard) {
+    if (guard.loop) {
+      guard.waypointIndex = (guard.waypointIndex + 1) % guard.waypoints.length;
+    } else {
+      const next = guard.waypointIndex + guard.patrolDir;
+      if (next >= guard.waypoints.length || next < 0) {
+        guard.patrolDir *= -1;
+        guard.waypointIndex += guard.patrolDir;
+      } else {
+        guard.waypointIndex = next;
+      }
+    }
+    guard.pauseTimer = 0.55;
+  }
+
+  function moveGuardToward(guard, tx, ty, speed, dt) {
+    const dx = tx - guard.x;
+    const dy = ty - guard.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < 4) {
+      guard.isMoving = false;
+      return true;
+    }
+
+    const dirX = dx / dist;
+    const dirY = dy / dist;
+    const step = Math.min(dist, speed * dt);
+
+    const nextX = guard.x + dirX * step;
+    if (!isPositionBlocked(nextX, guard.y, guard.radius)) {
+      guard.x = nextX;
+    }
+
+    const nextY = guard.y + dirY * step;
+    if (!isPositionBlocked(guard.x, nextY, guard.radius)) {
+      guard.y = nextY;
+    }
+
+    clampToArena(guard, guard.radius);
+
+    const targetAngle = Math.atan2(dirY, dirX);
+    guard.angle = rotateToward(guard.angle, targetAngle, 10, dt);
+    guard.isMoving = true;
+    guard.walkCycle += dt * (speed * 0.085);
+    return false;
+  }
+
+  function rememberPlayerPosition(guard, x, y) {
+    guard.memory.x = x;
+    guard.memory.y = y;
+    guard.memory.timestamp = state.elapsed;
+    guard.memory.hasPosition = true;
+    guard.targetX = x;
+    guard.targetY = y;
+  }
+
+  function clearGuardMemory(guard) {
+    guard.memory.x = null;
+    guard.memory.y = null;
+    guard.memory.timestamp = 0;
+    guard.memory.hasPosition = false;
+    guard.targetX = null;
+    guard.targetY = null;
+  }
+
+  function updateGuards(dt) {
+    for (const guard of guards) {
+      const seesPlayer = canGuardSeePlayer(guard);
+
+      if (seesPlayer) {
+        // Store the player's last known position whenever detected
+        rememberPlayerPosition(guard, player.x, player.y);
+        guard.state = GuardState.CHASING;
+        guard.stateTimer = 0;
+        guard.pauseTimer = 0;
+      } else if (guard.state === GuardState.CHASING) {
+        // Player disappeared -> investigate the remembered location first
+        guard.state = GuardState.INVESTIGATING;
+        guard.stateTimer = 3.2;
+      }
+
+      if (guard.state === GuardState.CHASING) {
+        moveGuardToward(guard, player.x, player.y, guard.chaseSpeed, dt);
+      } else if (guard.state === GuardState.INVESTIGATING) {
+        const hasTarget = guard.memory.hasPosition;
+        const reached =
+          !hasTarget ||
+          moveGuardToward(
+            guard,
+            guard.memory.x,
+            guard.memory.y,
+            guard.investigateSpeed,
+            dt
+          );
+        if (reached) {
+          guard.stateTimer -= dt;
+          // Sweep gaze while inspecting the remembered position
+          guard.angle += Math.sin(state.elapsed * 3.2) * dt * 1.6;
+          if (guard.stateTimer <= 0) {
+            guard.state = GuardState.PATROLLING;
+            clearGuardMemory(guard);
+          }
+        }
+      } else {
+        // PATROLLING
+        if (guard.pauseTimer > 0) {
+          guard.pauseTimer -= dt;
+          guard.isMoving = false;
+        } else {
+          const wp = guard.waypoints[guard.waypointIndex];
+          const reached = moveGuardToward(guard, wp.x, wp.y, guard.patrolSpeed, dt);
+          if (reached) {
+            advanceGuardWaypoint(guard);
+          }
+        }
+      }
     }
   }
 
   function update(dt) {
     state.elapsed += dt;
+    if (state.mode === GameState.PLAYING) {
+      updatePlayer(dt);
+      updateGuards(dt);
+    }
   }
 
   function getTileAt(col, row) {
@@ -385,18 +746,247 @@
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
   }
 
+  function drawPlayer() {
+    const stride = player.isMoving ? Math.sin(player.walkCycle) : 0;
+    const bob = player.isMoving ? Math.abs(Math.sin(player.walkCycle)) * 0.6 : 0;
+
+    ctx.save();
+    ctx.translate(player.x, player.y);
+
+    // Subtle ground shadow
+    ctx.fillStyle = player.isHidden ? "rgba(0, 0, 0, 0.2)" : "rgba(0, 0, 0, 0.42)";
+    ctx.beginPath();
+    ctx.ellipse(0, 2, player.radius + 1, player.radius * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotate sprite to face movement direction
+    ctx.rotate(player.angle);
+    if (player.isHidden) {
+      ctx.globalAlpha = 0.58;
+    }
+
+    // Alternating feet (simple top-down walk cycle)
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath();
+    ctx.arc(stride * 3.5, -5, 3, 0, Math.PI * 2);
+    ctx.arc(-stride * 3.5, 5, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Shoulders / tactical suit torso
+    ctx.fillStyle = player.isHidden ? "#2dd4bf" : "#0ea5e9";
+    ctx.strokeStyle = "#082f49";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6.5 + bob * 0.4, 8.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Alternating slight shoulder/arm swing
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath();
+    ctx.arc(1.5 - stride * 2, -7.2, 2.4, 0, Math.PI * 2);
+    ctx.arc(1.5 + stride * 2, 7.2, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Helmet / head
+    ctx.fillStyle = "#e2e8f0";
+    ctx.beginPath();
+    ctx.arc(1, 0, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Forward-facing visor (shows exact facing direction clearly)
+    ctx.fillStyle = player.inRestricted ? "#f87171" : "#0284c7";
+    ctx.beginPath();
+    ctx.arc(3.8, 0, 2.8, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function getGuardColors(guardState) {
+    switch (guardState) {
+      case GuardState.CHASING:
+        return {
+          body: "#dc2626",
+          accent: "#f87171",
+          cone: "rgba(239, 68, 68, 0.22)",
+          stroke: "rgba(248, 113, 113, 0.45)",
+          badge: "!",
+        };
+      case GuardState.INVESTIGATING:
+        return {
+          body: "#d97706",
+          accent: "#fbbf24",
+          cone: "rgba(251, 191, 36, 0.18)",
+          stroke: "rgba(251, 191, 36, 0.35)",
+          badge: "?",
+        };
+      default:
+        return {
+          body: "#475569",
+          accent: "#facc15",
+          cone: "rgba(250, 204, 21, 0.11)",
+          stroke: "rgba(250, 204, 21, 0.22)",
+          badge: "",
+        };
+    }
+  }
+
+  function drawGuard(guard) {
+    const colors = getGuardColors(guard.state);
+    const stride = guard.isMoving ? Math.sin(guard.walkCycle) : 0;
+
+    // Vision cone drawn in world space under the guard
+    ctx.save();
+    ctx.translate(guard.x, guard.y);
+    ctx.rotate(guard.angle);
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, guard.visionRange, -guard.visionHalfAngle, guard.visionHalfAngle);
+    ctx.closePath();
+    ctx.fillStyle = colors.cone;
+    ctx.fill();
+    ctx.strokeStyle = colors.stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Ground shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
+    ctx.beginPath();
+    ctx.ellipse(0, 2, guard.radius + 1, guard.radius * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Alternating feet
+    ctx.fillStyle = "#0f172a";
+    ctx.beginPath();
+    ctx.arc(stride * 3.2, -5, 2.8, 0, Math.PI * 2);
+    ctx.arc(-stride * 3.2, 5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Armored shoulders / torso
+    ctx.fillStyle = colors.body;
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 7, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Shoulder pads / arm swing
+    ctx.fillStyle = "#334155";
+    ctx.beginPath();
+    ctx.arc(1.2 - stride * 1.8, -7.5, 2.5, 0, Math.PI * 2);
+    ctx.arc(1.2 + stride * 1.8, 7.5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Security helmet
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath();
+    ctx.arc(1, 0, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Status visor facing forward
+    ctx.fillStyle = colors.accent;
+    ctx.beginPath();
+    ctx.arc(3.9, 0, 2.7, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.fill();
+    ctx.restore();
+
+    // Floating state badge (? / !) above guard
+    if (colors.badge) {
+      ctx.save();
+      ctx.font = "800 13px ui-monospace, SFMono-Regular, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = colors.accent;
+      ctx.fillText(colors.badge, guard.x, guard.y - guard.radius - 6);
+      ctx.restore();
+    }
+  }
+
+  function drawGuards() {
+    for (const guard of guards) {
+      drawGuard(guard);
+    }
+  }
+
+  function drawMemoryMarkers() {
+    const pulse = (Math.sin(state.elapsed * 4.2) + 1) * 0.5;
+
+    for (const guard of guards) {
+      if (!guard.memory.hasPosition) continue;
+
+      const mx = guard.memory.x;
+      const my = guard.memory.y;
+      const isInvestigating = guard.state === GuardState.INVESTIGATING;
+      const color = isInvestigating
+        ? `rgba(251, 191, 36, ${0.42 + pulse * 0.25})`
+        : `rgba(248, 113, 113, ${0.28 + pulse * 0.18})`;
+
+      ctx.save();
+
+      // Subtle tether line from investigating guard to its remembered location
+      if (isInvestigating) {
+        ctx.strokeStyle = "rgba(251, 191, 36, 0.22)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(guard.x, guard.y);
+        ctx.lineTo(mx, my);
+        ctx.stroke();
+      }
+
+      // Dashed outer ring marking the last known position
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(mx, my, 10 + pulse * 3, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Solid inner crosshair/diamond
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - 4);
+      ctx.lineTo(mx + 4, my);
+      ctx.lineTo(mx, my + 4);
+      ctx.lineTo(mx - 4, my);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tiny guard ID label
+      ctx.font = "600 8px ui-monospace, SFMono-Regular, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = color;
+      ctx.fillText(guard.id, mx, my + 12);
+
+      ctx.restore();
+    }
+  }
+
   function render() {
     ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     drawFacility();
+    if (state.mode === GameState.PLAYING) {
+      drawMemoryMarkers();
+      drawGuards();
+      drawPlayer();
+    }
     drawArenaLegend();
   }
 
-  // Expose arena helpers for upcoming player/guard modules
+  // Expose arena helpers & entities for upcoming stealth/memory modules
   window.GuardMemoryArena = {
     TILE_SIZE,
     GRID_COLS,
     GRID_ROWS,
     Tile,
+    GuardState,
+    player,
+    guards,
     getTileAt,
     isSolidTile,
     isPositionBlocked,
@@ -417,6 +1007,8 @@
     configureCanvas();
     window.addEventListener("resize", configureCanvas);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", resetKeys);
     startBtn.addEventListener("click", startGame);
 
     render();
