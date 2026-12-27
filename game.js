@@ -385,9 +385,12 @@
   });
 
   const GuardState = Object.freeze({
-    PATROLLING: "PATROLLING",
-    INVESTIGATING: "INVESTIGATING",
-    CHASING: "CHASING",
+    PATROL: "PATROL",
+    ALERT: "ALERT",
+    INVESTIGATE: "INVESTIGATE",
+    SEARCH: "SEARCH",
+    CHASE: "CHASE",
+    RETURN: "RETURN",
   });
 
   const canvas = document.getElementById("game-canvas");
@@ -440,8 +443,13 @@
     state.playTime += dt;
 
     // Gentle score tick while staying undetected inside the facility
-    const anyChasing = guards.some((g) => g.state === GuardState.CHASING);
-    const anyInvestigating = guards.some((g) => g.state === GuardState.INVESTIGATING);
+    const anyChasing = guards.some((g) => g.state === GuardState.CHASE);
+    const anyInvestigating = guards.some(
+      (g) =>
+        g.state === GuardState.ALERT ||
+        g.state === GuardState.INVESTIGATE ||
+        g.state === GuardState.SEARCH
+    );
     if (!anyChasing) {
       state.score += dt * (player.inRestricted ? 18 : 6);
     }
@@ -537,14 +545,13 @@
 
     // Alert guards within hearing range (never interrupt an active visual chase)
     for (const guard of guards) {
-      if (guard.state === GuardState.CHASING) continue;
+      if (guard.state === GuardState.CHASE) continue;
       const dist = Math.hypot(guard.x - x, guard.y - y);
       if (dist <= profile.radius) {
-        const wasIdle = guard.state === GuardState.PATROLLING;
+        const wasIdle = guard.state === GuardState.PATROL || guard.state === GuardState.RETURN;
         rememberPlayerPosition(guard, x, y, "SOUND");
-        guard.state = GuardState.INVESTIGATING;
-        guard.investigatePhase = "MOVING";
-        guard.stateTimer = guard.searchDuration;
+        guard.state = GuardState.ALERT;
+        guard.stateTimer = 0.5;
         guard.pauseTimer = 0;
         if (wasIdle) {
           showNotification(`${guard.id} INVESTIGATING SOUND`, "info", 2.0);
@@ -657,7 +664,7 @@
     // Reveal condition: if a guard is actively chasing and has direct sight right now,
     // the guard sees the player duck into the hiding spot!
     const seenEntering = guards.some(
-      (g) => g.state === GuardState.CHASING && canGuardSeePlayer(g)
+      (g) => g.state === GuardState.CHASE && canGuardSeePlayer(g)
     );
 
     player.x = spot.x;
@@ -704,7 +711,7 @@
       angle: 0,
       walkCycle: 0,
       isMoving: false,
-      state: GuardState.PATROLLING,
+      state: GuardState.PATROL,
       waypoints: waypoints.map((pt) => ({ x: pt.x * TILE_SIZE, y: pt.y * TILE_SIZE })),
       waypointIndex: (startIndex + 1) % waypoints.length,
       patrolDir: 1,
@@ -1014,6 +1021,9 @@
     const dirY = dy / dist;
     const step = Math.min(dist, speed * dt);
 
+    const prevX = guard.x;
+    const prevY = guard.y;
+
     const nextX = guard.x + dirX * step;
     if (!isPositionBlocked(nextX, guard.y, guard.radius)) {
       guard.x = nextX;
@@ -1022,6 +1032,20 @@
     const nextY = guard.y + dirY * step;
     if (!isPositionBlocked(guard.x, nextY, guard.radius)) {
       guard.y = nextY;
+    }
+
+    // Anti-stuck perpendicular slide if blocked by a wall or obstacle corner
+    const moved = Math.hypot(guard.x - prevX, guard.y - prevY);
+    if (moved < step * 0.2) {
+      const perpX = -dirY * step;
+      const perpY = dirX * step;
+      if (!isPositionBlocked(guard.x + perpX, guard.y + perpY, guard.radius)) {
+        guard.x += perpX;
+        guard.y += perpY;
+      } else if (!isPositionBlocked(guard.x - perpX, guard.y - perpY, guard.radius)) {
+        guard.x -= perpX;
+        guard.y -= perpY;
+      }
     }
 
     clampToArena(guard, guard.radius);
@@ -1064,13 +1088,12 @@
     let alertedCount = 0;
     for (const guard of guards) {
       if (guard === sourceGuard) continue;
-      if (guard.state !== GuardState.PATROLLING) continue;
+      if (guard.state !== GuardState.PATROL && guard.state !== GuardState.RETURN) continue;
       const dist = Math.hypot(guard.x - x, guard.y - y);
       if (dist <= radius) {
         rememberPlayerPosition(guard, x, y, "RADIO");
-        guard.state = GuardState.INVESTIGATING;
-        guard.investigatePhase = "MOVING";
-        guard.stateTimer = guard.searchDuration;
+        guard.state = GuardState.ALERT;
+        guard.stateTimer = 0.55;
         guard.pauseTimer = 0;
         alertedCount++;
       }
@@ -1086,10 +1109,9 @@
       const seesPlayer = canGuardSeePlayer(guard);
 
       if (seesPlayer) {
-        // Store the player's last known position whenever detected
-        const newlySpotted = guard.state !== GuardState.CHASING;
+        const newlySpotted = guard.state !== GuardState.CHASE;
         rememberPlayerPosition(guard, player.x, player.y, "VISUAL");
-        guard.state = GuardState.CHASING;
+        guard.state = GuardState.CHASE;
         guard.investigatePhase = null;
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
@@ -1103,9 +1125,9 @@
             showNotification(`${guard.id} DETECTED YOU!`, "danger", 2.2);
           }
         }
-      } else if (guard.state === GuardState.CHASING) {
-        // Player disappeared -> travel to the remembered location first
-        guard.state = GuardState.INVESTIGATING;
+      } else if (guard.state === GuardState.CHASE) {
+        // Player disappeared -> move to remembered last-known position
+        guard.state = GuardState.INVESTIGATE;
         guard.investigatePhase = "MOVING";
         guard.stateTimer = guard.searchDuration;
         if (state.level === 1 && state.tutorialStep < 2) {
@@ -1117,13 +1139,33 @@
         }
       }
 
-      if (guard.state === GuardState.CHASING) {
-        moveGuardToward(guard, player.x, player.y, guard.chaseSpeed, dt);
-      } else if (guard.state === GuardState.INVESTIGATING) {
-        if (!guard.memory.hasPosition) {
-          guard.state = GuardState.PATROLLING;
-          clearGuardMemory(guard);
-        } else if (guard.investigatePhase === "MOVING") {
+      switch (guard.state) {
+        case GuardState.CHASE:
+          moveGuardToward(guard, player.x, player.y, guard.chaseSpeed, dt);
+          break;
+
+        case GuardState.ALERT:
+          // Brief reaction turn toward stimulus before moving to investigate
+          guard.isMoving = false;
+          if (guard.memory.hasPosition) {
+            const targetAngle = Math.atan2(
+              guard.memory.y - guard.y,
+              guard.memory.x - guard.x
+            );
+            guard.angle = rotateToward(guard.angle, targetAngle, 9, dt);
+          }
+          guard.stateTimer -= dt;
+          if (guard.stateTimer <= 0) {
+            guard.state = GuardState.INVESTIGATE;
+            guard.investigatePhase = "MOVING";
+          }
+          break;
+
+        case GuardState.INVESTIGATE: {
+          if (!guard.memory.hasPosition) {
+            guard.state = GuardState.RETURN;
+            break;
+          }
           const reached = moveGuardToward(
             guard,
             guard.memory.x,
@@ -1132,26 +1174,27 @@
             dt
           );
           if (reached) {
-            // Arrived at LKP -> begin timed local area search
+            guard.state = GuardState.SEARCH;
             guard.investigatePhase = "SEARCHING";
             guard.baseSearchAngle = guard.angle;
             guard.stateTimer = guard.searchDuration;
             guard.isMoving = false;
           }
-        } else {
-          // SEARCHING phase: smoothly sweep gaze left and right for limited duration
+          break;
+        }
+
+        case GuardState.SEARCH: {
           guard.isMoving = false;
           guard.stateTimer -= dt;
           const progress = 1 - Math.max(0, guard.stateTimer / guard.searchDuration);
           const sweepOffset = Math.sin(progress * Math.PI * 3) * (Math.PI * 0.55);
-          const targetAngle = guard.baseSearchAngle + sweepOffset;
-          guard.angle = rotateToward(guard.angle, targetAngle, 6, dt);
+          guard.angle = rotateToward(guard.angle, guard.baseSearchAngle + sweepOffset, 6, dt);
 
           if (guard.stateTimer <= 0) {
-            // Nothing found -> clear memory and smoothly return to patrol route
-            guard.state = GuardState.PATROLLING;
+            // Memory expired -> clear memory and smoothly return to patrol route
             clearGuardMemory(guard);
-            guard.pauseTimer = 0.25;
+            guard.state = GuardState.RETURN;
+            guard.pauseTimer = 0.2;
             if (state.level === 1 && state.tutorialStep === 2 && !state.tutorialDone) {
               state.tutorialStep = 3;
               state.tutorialDone = true;
@@ -1160,19 +1203,32 @@
               showNotification("ESCAPED! GUARD FORGOT YOUR POSITION (+250)", "hidden", 3.6);
             }
           }
+          break;
         }
-      } else {
-        // PATROLLING
-        if (guard.pauseTimer > 0) {
-          guard.pauseTimer -= dt;
-          guard.isMoving = false;
-        } else {
+
+        case GuardState.RETURN: {
           const wp = guard.waypoints[guard.waypointIndex];
           const reached = moveGuardToward(guard, wp.x, wp.y, guard.patrolSpeed, dt);
           if (reached) {
+            guard.state = GuardState.PATROL;
             advanceGuardWaypoint(guard);
           }
+          break;
         }
+
+        case GuardState.PATROL:
+        default:
+          if (guard.pauseTimer > 0) {
+            guard.pauseTimer -= dt;
+            guard.isMoving = false;
+          } else {
+            const wp = guard.waypoints[guard.waypointIndex];
+            const reached = moveGuardToward(guard, wp.x, wp.y, guard.patrolSpeed, dt);
+            if (reached) {
+              advanceGuardWaypoint(guard);
+            }
+          }
+          break;
       }
     }
   }
@@ -1215,7 +1271,7 @@
       guard.angle = 0;
       guard.waypointIndex = 1 % guard.waypoints.length;
       guard.patrolDir = 1;
-      guard.state = GuardState.PATROLLING;
+      guard.state = GuardState.PATROL;
       guard.stateTimer = 0;
       guard.pauseTimer = 0;
       clearGuardMemory(guard);
@@ -1261,7 +1317,7 @@
 
     // Check if a chasing guard catches the player
     for (const guard of guards) {
-      if (guard.state !== GuardState.CHASING) continue;
+      if (guard.state !== GuardState.CHASE) continue;
       if (player.isHidden && !player.revealed) continue;
       const dist = Math.hypot(player.x - guard.x, player.y - guard.y);
       if (dist <= player.radius + guard.radius + 3) {
@@ -1666,7 +1722,7 @@
 
   function getGuardColors(guardState) {
     switch (guardState) {
-      case GuardState.CHASING:
+      case GuardState.CHASE:
         return {
           body: "#dc2626",
           accent: "#f87171",
@@ -1674,13 +1730,30 @@
           stroke: "rgba(248, 113, 113, 0.45)",
           badge: "!",
         };
-      case GuardState.INVESTIGATING:
+      case GuardState.ALERT:
+        return {
+          body: "#ea580c",
+          accent: "#fb923c",
+          cone: "rgba(251, 146, 60, 0.2)",
+          stroke: "rgba(251, 146, 60, 0.4)",
+          badge: "!?",
+        };
+      case GuardState.INVESTIGATE:
+      case GuardState.SEARCH:
         return {
           body: "#d97706",
           accent: "#fbbf24",
           cone: "rgba(251, 191, 36, 0.18)",
           stroke: "rgba(251, 191, 36, 0.35)",
           badge: "?",
+        };
+      case GuardState.RETURN:
+        return {
+          body: "#334155",
+          accent: "#94a3b8",
+          cone: "rgba(148, 163, 184, 0.11)",
+          stroke: "rgba(148, 163, 184, 0.24)",
+          badge: "",
         };
       default:
         return {
@@ -1813,7 +1886,7 @@
     // Floating state badge (? / ! / countdown ring) above guard
     if (colors.badge) {
       ctx.save();
-      if (guard.state === GuardState.INVESTIGATING && guard.investigatePhase === "SEARCHING") {
+      if (guard.state === GuardState.SEARCH) {
         const ratio = Math.max(0, guard.stateTimer / guard.searchDuration);
         ctx.strokeStyle = "rgba(251, 191, 36, 0.25)";
         ctx.lineWidth = 2;
@@ -1856,7 +1929,10 @@
 
       const mx = guard.memory.x;
       const my = guard.memory.y;
-      const isInvestigating = guard.state === GuardState.INVESTIGATING;
+      const isInvestigating =
+        guard.state === GuardState.ALERT ||
+        guard.state === GuardState.INVESTIGATE ||
+        guard.state === GuardState.SEARCH;
       const source = guard.memory.source;
       const color = !isInvestigating
         ? `rgba(248, 113, 113, ${0.28 + pulse * 0.18})`
