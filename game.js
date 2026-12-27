@@ -94,7 +94,9 @@
     playTime: 0,
     score: 0,
     level: 1,
-    objectiveText: "EVADE",
+    objectiveText: "TUTORIAL 1/4",
+    tutorialStep: 0,
+    tutorialDone: false,
     toastTimer: 0,
     rafId: null,
   };
@@ -416,33 +418,6 @@
         { x: 2.5, y: 7.5 },
         { x: 16.5, y: 7.5 },
       ],
-      patrolSpeed: 64,
-    }),
-    createGuard({
-      id: "G-02",
-      waypoints: [
-        { x: 16.5, y: 10.5 },
-        { x: 2.5, y: 10.5 },
-      ],
-      patrolSpeed: 60,
-    }),
-    createGuard({
-      id: "G-03",
-      waypoints: [
-        { x: 19.5, y: 6.5 },
-        { x: 25.5, y: 6.5 },
-        { x: 25.5, y: 11.5 },
-        { x: 19.5, y: 11.5 },
-      ],
-      patrolSpeed: 56,
-      loop: true,
-    }),
-    createGuard({
-      id: "G-04",
-      waypoints: [
-        { x: 29.5, y: 2.5 },
-        { x: 29.5, y: 15.5 },
-      ],
       patrolSpeed: 58,
     }),
   ];
@@ -463,7 +438,9 @@
     state.mode = GameState.PLAYING;
     titleScreen.classList.add("hidden");
     hud.classList.remove("hidden");
-    hudStatus.textContent = "ACTIVE";
+    state.tutorialStep = 0;
+    state.objectiveText = "TUTORIAL 1/4";
+    showNotification("LEVEL 1: AVOID THE GUARD'S VISION CONE", "info", 3.5);
   }
 
   function setKeyState(code, isPressed) {
@@ -768,14 +745,26 @@
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
         if (newlySpotted) {
-          showNotification(`${guard.id} DETECTED YOU!`, "danger", 2.2);
+          if (state.level === 1 && state.tutorialStep < 1) {
+            state.tutorialStep = 1;
+            state.objectiveText = "TUTORIAL 2/4";
+            showNotification("SPOTTED! BREAK LINE OF SIGHT OR PRESS E TO HIDE", "danger", 3.2);
+          } else {
+            showNotification(`${guard.id} DETECTED YOU!`, "danger", 2.2);
+          }
         }
       } else if (guard.state === GuardState.CHASING) {
         // Player disappeared -> travel to the remembered location first
         guard.state = GuardState.INVESTIGATING;
         guard.investigatePhase = "MOVING";
         guard.stateTimer = guard.searchDuration;
-        showNotification(`${guard.id} REMEMBERED LAST POSITION`, "memory", 2.4);
+        if (state.level === 1 && state.tutorialStep < 2) {
+          state.tutorialStep = 2;
+          state.objectiveText = "TUTORIAL 3/4";
+          showNotification("GUARD REMEMBERS YOUR LAST POSITION — WAIT IT OUT", "memory", 3.4);
+        } else {
+          showNotification(`${guard.id} REMEMBERED LAST POSITION`, "memory", 2.4);
+        }
       }
 
       if (guard.state === GuardState.CHASING) {
@@ -813,6 +802,13 @@
             guard.state = GuardState.PATROLLING;
             clearGuardMemory(guard);
             guard.pauseTimer = 0.25;
+            if (state.level === 1 && state.tutorialStep === 2 && !state.tutorialDone) {
+              state.tutorialStep = 3;
+              state.tutorialDone = true;
+              state.objectiveText = "COMPLETE";
+              state.score += 250;
+              showNotification("ESCAPED! GUARD FORGOT YOUR POSITION (+250)", "hidden", 3.6);
+            }
           }
         }
       } else {
