@@ -80,9 +80,14 @@
             <span class="title-name">Access Secured</span>
           </h2>
           <p class="tagline" id="complete-stats">Time: 00:00 &bull; Score: 0000</p>
-          <button type="button" class="btn-primary" id="replay-btn">
-            Next Level
-          </button>
+          <div style="display:flex; gap:10px; justify-content:center;">
+            <button type="button" class="btn-primary" id="replay-btn">
+              Next Level
+            </button>
+            <button type="button" class="btn-primary" id="restart-complete-btn" style="background:rgba(51,65,85,0.9); color:#e2e8f0; border-color:rgba(148,163,184,0.45); box-shadow:none;">
+              Restart
+            </button>
+          </div>
         </div>
       </section>
 
@@ -91,12 +96,12 @@
         <div class="title-card">
           <p class="eyebrow">SECURITY BREACH</p>
           <h2 class="game-title">
-            <span class="title-code">Caught!</span>
+            <span class="title-code">Defeat</span>
             <span class="title-name">Unit Compromised</span>
           </h2>
-          <p class="tagline">A guard intercepted you before reaching extraction.</p>
+          <p class="tagline" id="caught-stats">Time: 00:00 &bull; Score: 0000</p>
           <button type="button" class="btn-primary" id="retry-btn">
-            Retry Level
+            Restart Level
           </button>
         </div>
       </section>

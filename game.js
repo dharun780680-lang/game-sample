@@ -411,7 +411,9 @@
   const levelCompleteScreen = document.getElementById("level-complete-screen");
   const completeStats = document.getElementById("complete-stats");
   const replayBtn = document.getElementById("replay-btn");
+  const restartCompleteBtn = document.getElementById("restart-complete-btn");
   const caughtScreen = document.getElementById("caught-screen");
+  const caughtStats = document.getElementById("caught-stats");
   const retryBtn = document.getElementById("retry-btn");
 
   // Scoring & difficulty progression rules
@@ -1389,6 +1391,9 @@
       if (dist <= player.radius + guard.radius + 3) {
         state.mode = GameState.CAUGHT;
         adjustScore(SCORE_RULES.CAUGHT_PENALTY);
+        if (caughtStats) {
+          caughtStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")} • Detections: ${state.detections}`;
+        }
         caughtScreen.classList.remove("hidden");
         hud.classList.add("hidden");
         return;
@@ -2136,6 +2141,9 @@
       replayBtn.addEventListener("click", () => {
         loadLevel(state.level === 1 ? 2 : 1);
       });
+    }
+    if (restartCompleteBtn) {
+      restartCompleteBtn.addEventListener("click", () => loadLevel(state.level));
     }
     if (retryBtn) retryBtn.addEventListener("click", () => loadLevel(state.level));
 
