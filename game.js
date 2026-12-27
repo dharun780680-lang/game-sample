@@ -75,8 +75,11 @@
     "################################",
   ];
 
-  // Active environmental laser hazards (populated on Level 2)
+  // Active environmental hazards (populated on Level 2)
   const hazards = [];
+  const securityLights = [];
+  const movingZones = [];
+  const timedDoors = [];
 
   function buildHidingSpots() {
     hidingSpots.length = 0;
@@ -109,6 +112,9 @@
     // Configure guards per level
     guards.length = 0;
     hazards.length = 0;
+    securityLights.length = 0;
+    movingZones.length = 0;
+    timedDoors.length = 0;
 
     if (levelNum === 2) {
       guards.push(
@@ -158,6 +164,24 @@
         { x1: 27 * TILE_SIZE, y1: 10.5 * TILE_SIZE, x2: 29 * TILE_SIZE, y2: 10.5 * TILE_SIZE, period: 2.8, phase: 0.7, active: false, cooldown: 0 }
       );
 
+      // Rotating security lights (wall-occluded sweep cones)
+      securityLights.push(
+        { x: 10.5 * TILE_SIZE, y: 1.5 * TILE_SIZE, angle: 0.8, speed: 0.9, range: 115, halfAngle: 0.34, cooldown: 0 },
+        { x: 24.5 * TILE_SIZE, y: 16.5 * TILE_SIZE, angle: -2.0, speed: -1.05, range: 120, halfAngle: 0.32, cooldown: 0 }
+      );
+
+      // Moving detection zones (sweeping floor scanners)
+      movingZones.push(
+        { x1: 19.5 * TILE_SIZE, y1: 8.5 * TILE_SIZE, x2: 24.5 * TILE_SIZE, y2: 8.5 * TILE_SIZE, radius: 22, speed: 0.55, phase: 0, x: 19.5 * TILE_SIZE, y: 8.5 * TILE_SIZE, cooldown: 0 },
+        { x1: 2.5 * TILE_SIZE, y1: 14.5 * TILE_SIZE, x2: 6.5 * TILE_SIZE, y2: 14.5 * TILE_SIZE, radius: 20, speed: 0.65, phase: 1.2, x: 2.5 * TILE_SIZE, y: 14.5 * TILE_SIZE, cooldown: 0 }
+      );
+
+      // Timed doors (dynamically toggle mapGrid between FLOOR and WALL)
+      timedDoors.push(
+        { col: 16, row: 10, period: 5.0, phase: 0, isOpen: true },
+        { col: 27, row: 5, period: 4.6, phase: 2.3, isOpen: true }
+      );
+
       accessCard.x = 12.5 * TILE_SIZE;
       accessCard.y = 13.5 * TILE_SIZE;
       exitZone.x = 29.5 * TILE_SIZE;
@@ -203,9 +227,117 @@
         showNotification("LASER TRIPPED! GUARDS ALERTED", "danger", 2.4);
       }
     }
+
+    // Rotating security lights
+    for (const light of securityLights) {
+      light.angle = normalizeAngle(light.angle + light.speed * dt);
+      if (light.cooldown > 0) light.cooldown -= dt;
+      if (light.cooldown > 0 || player.isHidden) continue;
+
+      const dx = player.x - light.x;
+      const dy = player.y - light.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= light.range) {
+        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - light.angle));
+        if (diff <= light.halfAngle && hasLineOfSight(light.x, light.y, player.x, player.y)) {
+          light.cooldown = 2.0;
+          emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
+          alertNearbyGuards(null, player.x, player.y, 260);
+          showNotification("SECURITY LIGHT SPOTTED YOU!", "danger", 2.2);
+        }
+      }
+    }
+
+    // Moving detection zones
+    for (const zone of movingZones) {
+      const t = (Math.sin(state.elapsed * zone.speed * Math.PI + zone.phase) + 1) * 0.5;
+      zone.x = zone.x1 + (zone.x2 - zone.x1) * t;
+      zone.y = zone.y1 + (zone.y2 - zone.y1) * t;
+      if (zone.cooldown > 0) zone.cooldown -= dt;
+      if (zone.cooldown > 0 || player.isHidden) continue;
+
+      const dist = Math.hypot(player.x - zone.x, player.y - zone.y);
+      if (dist <= zone.radius + player.radius * 0.5) {
+        zone.cooldown = 1.8;
+        emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
+        showNotification("SENSOR ZONE TRIGGERED!", "danger", 2.0);
+      }
+    }
+
+    // Timed doors (interact with player movement, guard vision & collisions)
+    for (const door of timedDoors) {
+      const cycle = ((state.elapsed + door.phase) % door.period) / door.period;
+      const shouldOpen = cycle < 0.55;
+      if (shouldOpen !== door.isOpen) {
+        // Do not close a door directly on top of the player or a guard
+        const cx = (door.col + 0.5) * TILE_SIZE;
+        const cy = (door.row + 0.5) * TILE_SIZE;
+        const entityInside =
+          Math.hypot(player.x - cx, player.y - cy) < TILE_SIZE * 0.6 ||
+          guards.some((g) => Math.hypot(g.x - cx, g.y - cy) < TILE_SIZE * 0.6);
+        if (shouldOpen || !entityInside) {
+          door.isOpen = shouldOpen;
+          mapGrid[door.row][door.col] = shouldOpen ? Tile.FLOOR : Tile.WALL;
+        }
+      }
+    }
   }
 
   function drawHazards() {
+    // Rotating security light cones (wall-occluded)
+    for (const light of securityLights) {
+      const rays = 24;
+      const start = light.angle - light.halfAngle;
+      const step = (light.halfAngle * 2) / rays;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(light.x, light.y);
+      for (let i = 0; i <= rays; i++) {
+        const hit = castVisionRay(light.x, light.y, start + i * step, light.range);
+        ctx.lineTo(hit.x, hit.y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(250, 204, 21, 0.14)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.3)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = "#facc15";
+      ctx.beginPath();
+      ctx.arc(light.x, light.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Moving detection zones
+    for (const zone of movingZones) {
+      ctx.save();
+      ctx.fillStyle = "rgba(249, 115, 22, 0.14)";
+      ctx.strokeStyle = "rgba(251, 146, 60, 0.55)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(zone.x, zone.y, zone.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Timed door status frames
+    for (const door of timedDoors) {
+      const x = door.col * TILE_SIZE;
+      const y = door.row * TILE_SIZE;
+      ctx.save();
+      ctx.strokeStyle = door.isOpen
+        ? "rgba(45, 212, 191, 0.6)"
+        : "rgba(248, 113, 113, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 2, y + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+      ctx.restore();
+    }
+
+    // Cycling laser barriers
     for (const h of hazards) {
       ctx.save();
       if (h.active) {
