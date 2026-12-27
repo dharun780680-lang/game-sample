@@ -1458,10 +1458,15 @@
     state.tutorialDone = false;
     state.objectiveText = "GET CARD";
     state.mode = GameState.PLAYING;
-    levelCompleteScreen.classList.add("hidden");
-    caughtScreen.classList.add("hidden");
-    hud.classList.remove("hidden");
-    showNotification("LEVEL 1: COLLECT THE ACCESS CARD", "info", 3.2);
+    pauseScreen?.classList.add("hidden");
+    levelCompleteScreen?.classList.add("hidden");
+    caughtScreen?.classList.add("hidden");
+    hud?.classList.remove("hidden");
+    showNotification(
+      `LEVEL ${state.level}: COLLECT THE ACCESS CARD`,
+      "info",
+      3.2
+    );
   }
 
   function updateObjectives() {
