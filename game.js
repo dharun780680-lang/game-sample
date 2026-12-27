@@ -53,6 +53,188 @@
     row.split("").map((ch) => TILE_CHAR_MAP[ch] ?? Tile.FLOOR)
   );
 
+  // Level 2: More complex interconnected security facility (32 x 18)
+  const FACILITY_LAYOUT_L2 = [
+    "################################",
+    "#..H...#...H....#...H....#...H.#",
+    "#.XX...#..XX....#.XX..XX.#..X..#",
+    "#......#..RRRR..#.RRRR...#..X..#",
+    "#..H...#..R..R..#..R..R..#.....#",
+    "###..###..RRRR..##..##..###..###",
+    "#.........#..#..........#......#",
+    "#..XX..H..#..#..XX..XX..#..H...#",
+    "#..XX.....#..#..RRRR....#..XX..#",
+    "#.........#..#..RRRR....#..XX..#",
+    "###..###..#..#..##..##..###..###",
+    "#..H...#..RRRR..#........#.....#",
+    "#.X..X.#..R..R..#.XX..XX.#..H..#",
+    "#.X..X.#..R..R..#.XX..XX.#..X..#",
+    "#......#..RRRR..#........#..X..#",
+    "#..H...#...H....#...H....#.....#",
+    "#......#........#........#...H.#",
+    "################################",
+  ];
+
+  // Active environmental laser hazards (populated on Level 2)
+  const hazards = [];
+
+  function buildHidingSpots() {
+    hidingSpots.length = 0;
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        if (mapGrid[row][col] === Tile.HIDE) {
+          const type = HIDE_TYPES[hidingSpots.length % HIDE_TYPES.length];
+          hidingSpots.push({
+            col,
+            row,
+            x: (col + 0.5) * TILE_SIZE,
+            y: (row + 0.5) * TILE_SIZE,
+            type,
+          });
+        }
+      }
+    }
+  }
+
+  function loadLevel(levelNum) {
+    const layout = levelNum === 2 ? FACILITY_LAYOUT_L2 : FACILITY_LAYOUT;
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        mapGrid[row][col] = TILE_CHAR_MAP[layout[row][col]] ?? Tile.FLOOR;
+      }
+    }
+    state.level = levelNum;
+    buildHidingSpots();
+
+    // Configure guards per level
+    guards.length = 0;
+    hazards.length = 0;
+
+    if (levelNum === 2) {
+      guards.push(
+        createGuard({
+          id: "G-01",
+          waypoints: [
+            { x: 1.5, y: 6.5 },
+            { x: 9.5, y: 6.5 },
+          ],
+          patrolSpeed: 68,
+          visionRange: 145,
+        }),
+        createGuard({
+          id: "G-02",
+          waypoints: [
+            { x: 16.5, y: 11.5 },
+            { x: 24.5, y: 11.5 },
+          ],
+          patrolSpeed: 66,
+          visionRange: 145,
+        }),
+        createGuard({
+          id: "G-03",
+          waypoints: [
+            { x: 15.5, y: 6.5 },
+            { x: 22.5, y: 6.5 },
+            { x: 22.5, y: 9.5 },
+            { x: 15.5, y: 9.5 },
+          ],
+          patrolSpeed: 60,
+          loop: true,
+        }),
+        createGuard({
+          id: "G-04",
+          waypoints: [
+            { x: 28.5, y: 4.5 },
+            { x: 28.5, y: 15.5 },
+          ],
+          patrolSpeed: 64,
+        })
+      );
+
+      // Cycling laser barriers
+      hazards.push(
+        { x1: 3 * TILE_SIZE, y1: 5.5 * TILE_SIZE, x2: 5 * TILE_SIZE, y2: 5.5 * TILE_SIZE, period: 3.4, phase: 0, active: false, cooldown: 0 },
+        { x1: 16 * TILE_SIZE, y1: 5.5 * TILE_SIZE, x2: 18 * TILE_SIZE, y2: 5.5 * TILE_SIZE, period: 3.0, phase: 1.5, active: false, cooldown: 0 },
+        { x1: 27 * TILE_SIZE, y1: 10.5 * TILE_SIZE, x2: 29 * TILE_SIZE, y2: 10.5 * TILE_SIZE, period: 2.8, phase: 0.7, active: false, cooldown: 0 }
+      );
+
+      accessCard.x = 12.5 * TILE_SIZE;
+      accessCard.y = 13.5 * TILE_SIZE;
+      exitZone.x = 29.5 * TILE_SIZE;
+      exitZone.y = 16.0 * TILE_SIZE;
+    } else {
+      guards.push(
+        createGuard({
+          id: "G-01",
+          waypoints: [
+            { x: 2.5, y: 7.5 },
+            { x: 16.5, y: 7.5 },
+          ],
+          patrolSpeed: 58,
+        })
+      );
+
+      accessCard.x = 13.5 * TILE_SIZE;
+      accessCard.y = 13.5 * TILE_SIZE;
+      exitZone.x = 29.5 * TILE_SIZE;
+      exitZone.y = 15.5 * TILE_SIZE;
+    }
+
+    resetLevel();
+  }
+
+  function updateHazards(dt) {
+    for (const h of hazards) {
+      const cycle = ((state.elapsed + h.phase) % h.period) / h.period;
+      h.active = cycle < 0.55;
+      if (h.cooldown > 0) h.cooldown -= dt;
+
+      if (!h.active || h.cooldown > 0) continue;
+
+      // Check player proximity to active laser segment
+      const minX = Math.min(h.x1, h.x2) - player.radius;
+      const maxX = Math.max(h.x1, h.x2) + player.radius;
+      const minY = Math.min(h.y1, h.y2) - player.radius;
+      const maxY = Math.max(h.y1, h.y2) + player.radius;
+
+      if (player.x >= minX && player.x <= maxX && player.y >= minY && player.y <= maxY) {
+        h.cooldown = 1.6;
+        emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
+        showNotification("LASER TRIPPED! GUARDS ALERTED", "danger", 2.4);
+      }
+    }
+  }
+
+  function drawHazards() {
+    for (const h of hazards) {
+      ctx.save();
+      if (h.active) {
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.9)";
+        ctx.lineWidth = 3;
+        ctx.shadowColor = "#ef4444";
+        ctx.shadowBlur = 10;
+      } else {
+        ctx.strokeStyle = "rgba(248, 113, 113, 0.25)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+      }
+      ctx.beginPath();
+      ctx.moveTo(h.x1, h.y1);
+      ctx.lineTo(h.x2, h.y2);
+      ctx.stroke();
+
+      // Emitter nodes
+      ctx.setLineDash([]);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = h.active ? "#f87171" : "#64748b";
+      ctx.beginPath();
+      ctx.arc(h.x1, h.y1, 3.5, 0, Math.PI * 2);
+      ctx.arc(h.x2, h.y2, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   // Subtle floor-stenciled room labels
   const ROOM_LABELS = [
     { text: "ENTRY WEST", x: 150, y: 120 },
@@ -907,6 +1089,9 @@
         if (completeStats) {
           completeStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")}`;
         }
+        if (replayBtn) {
+          replayBtn.textContent = state.level === 1 ? "Next Level" : "Play Again";
+        }
         levelCompleteScreen.classList.remove("hidden");
         hud.classList.add("hidden");
         return;
@@ -982,6 +1167,7 @@
     if (state.mode === GameState.PLAYING) {
       updatePlayer(dt);
       updateSoundRipples(dt);
+      updateHazards(dt);
       updateGuards(dt);
       updateObjectives();
       updateHud(dt);
@@ -1593,6 +1779,7 @@
     drawFacility();
     if (state.mode !== GameState.TITLE) {
       drawObjectives();
+      drawHazards();
       drawSoundRipples();
       drawMemoryMarkers();
       drawGuards();
@@ -1636,8 +1823,12 @@
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", resetKeys);
     startBtn.addEventListener("click", startGame);
-    if (replayBtn) replayBtn.addEventListener("click", resetLevel);
-    if (retryBtn) retryBtn.addEventListener("click", resetLevel);
+    if (replayBtn) {
+      replayBtn.addEventListener("click", () => {
+        loadLevel(state.level === 1 ? 2 : 1);
+      });
+    }
+    if (retryBtn) retryBtn.addEventListener("click", () => loadLevel(state.level));
 
     render();
     state.rafId = requestAnimationFrame(loop);
