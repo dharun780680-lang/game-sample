@@ -78,15 +78,105 @@
   const ctx = canvas.getContext("2d");
   const titleScreen = document.getElementById("title-screen");
   const hud = document.getElementById("hud");
+  const hudLevel = document.getElementById("hud-level");
+  const hudTimer = document.getElementById("hud-timer");
+  const hudScore = document.getElementById("hud-score");
+  const hudObjective = document.getElementById("hud-objective");
   const hudStatus = document.getElementById("hud-status");
+  const stealthFill = document.getElementById("stealth-fill");
+  const hudToast = document.getElementById("hud-toast");
   const startBtn = document.getElementById("start-btn");
 
   const state = {
     mode: GameState.TITLE,
     lastTime: 0,
     elapsed: 0,
+    playTime: 0,
+    score: 0,
+    level: 1,
+    objectiveText: "EVADE",
+    toastTimer: 0,
     rafId: null,
   };
+
+  function showNotification(message, tone = "info", duration = 2.2) {
+    if (!hudToast) return;
+    hudToast.textContent = message;
+    hudToast.className = `hud-toast toast-${tone}`;
+    state.toastTimer = duration;
+  }
+
+  function formatTime(seconds) {
+    const whole = Math.floor(seconds);
+    const mins = String(Math.floor(whole / 60)).padStart(2, "0");
+    const secs = String(whole % 60).padStart(2, "0");
+    return `${mins}:${secs}`;
+  }
+
+  function updateHud(dt) {
+    state.playTime += dt;
+
+    // Gentle score tick while staying undetected inside the facility
+    const anyChasing = guards.some((g) => g.state === GuardState.CHASING);
+    const anyInvestigating = guards.some((g) => g.state === GuardState.INVESTIGATING);
+    if (!anyChasing) {
+      state.score += dt * (player.inRestricted ? 18 : 6);
+    }
+
+    if (hudLevel) hudLevel.textContent = String(state.level).padStart(2, "0");
+    if (hudTimer) hudTimer.textContent = formatTime(state.playTime);
+    if (hudScore) hudScore.textContent = String(Math.floor(state.score)).padStart(4, "0");
+    if (hudObjective) hudObjective.textContent = state.objectiveText;
+
+    // Detection status pill
+    if (hudStatus) {
+      if (anyChasing || player.revealed) {
+        hudStatus.textContent = "DETECTED";
+        hudStatus.className = "hud-pill status-danger";
+      } else if (anyInvestigating) {
+        hudStatus.textContent = "SEARCHING";
+        hudStatus.className = "hud-pill status-caution";
+      } else if (player.isHidden) {
+        hudStatus.textContent = "HIDDEN";
+        hudStatus.className = "hud-pill status-hidden";
+      } else {
+        hudStatus.textContent = "SAFE";
+        hudStatus.className = "hud-pill status-safe";
+      }
+    }
+
+    // Stealth meter (higher = more concealed / quieter)
+    if (stealthFill) {
+      let pct = 100;
+      let barColor = "#2dd4bf";
+      if (anyChasing || player.revealed) {
+        pct = 12;
+        barColor = "#ef4444";
+      } else if (player.isHidden) {
+        pct = 100;
+        barColor = "#38bdf8";
+      } else if (player.noiseLabel === "LOUD") {
+        pct = 35;
+        barColor = "#fb923c";
+      } else if (player.noiseLabel === "WALK") {
+        pct = 65;
+        barColor = "#38bdf8";
+      } else if (player.noiseLabel === "QUIET") {
+        pct = 86;
+        barColor = "#2dd4bf";
+      }
+      stealthFill.style.width = `${pct}%`;
+      stealthFill.style.backgroundColor = barColor;
+    }
+
+    // Toast countdown
+    if (state.toastTimer > 0) {
+      state.toastTimer -= dt;
+      if (state.toastTimer <= 0 && hudToast) {
+        hudToast.classList.add("hidden");
+      }
+    }
+  }
 
   // Input state for WASD + Arrow keys + Sneak (Shift) / Sprint (Space)
   const keys = {
@@ -127,11 +217,15 @@
       if (guard.state === GuardState.CHASING) continue;
       const dist = Math.hypot(guard.x - x, guard.y - y);
       if (dist <= profile.radius) {
+        const wasIdle = guard.state === GuardState.PATROLLING;
         rememberPlayerPosition(guard, x, y, "SOUND");
         guard.state = GuardState.INVESTIGATING;
         guard.investigatePhase = "MOVING";
         guard.stateTimer = guard.searchDuration;
         guard.pauseTimer = 0;
+        if (wasIdle) {
+          showNotification(`${guard.id} INVESTIGATING SOUND`, "info", 2.0);
+        }
       }
     }
   }
@@ -253,6 +347,11 @@
     player.revealed = seenEntering;
     player.isHidden = !seenEntering;
     emitSound(spot.x, spot.y, NOISE_LEVELS.HIDE);
+    if (seenEntering) {
+      showNotification("EXPOSED! GUARD SAW YOU HIDE", "danger", 2.4);
+    } else {
+      showNotification(`HIDDEN IN ${spot.type}`, "hidden", 1.8);
+    }
   }
 
   // Configurable default settings for guard directional vision cones
@@ -662,16 +761,21 @@
 
       if (seesPlayer) {
         // Store the player's last known position whenever detected
-        rememberPlayerPosition(guard, player.x, player.y);
+        const newlySpotted = guard.state !== GuardState.CHASING;
+        rememberPlayerPosition(guard, player.x, player.y, "VISUAL");
         guard.state = GuardState.CHASING;
         guard.investigatePhase = null;
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
+        if (newlySpotted) {
+          showNotification(`${guard.id} DETECTED YOU!`, "danger", 2.2);
+        }
       } else if (guard.state === GuardState.CHASING) {
         // Player disappeared -> travel to the remembered location first
         guard.state = GuardState.INVESTIGATING;
         guard.investigatePhase = "MOVING";
         guard.stateTimer = guard.searchDuration;
+        showNotification(`${guard.id} REMEMBERED LAST POSITION`, "memory", 2.4);
       }
 
       if (guard.state === GuardState.CHASING) {
@@ -733,6 +837,7 @@
       updatePlayer(dt);
       updateSoundRipples(dt);
       updateGuards(dt);
+      updateHud(dt);
     }
   }
 

@@ -16,17 +16,43 @@
         aria-label="G0845 Guard Memory game canvas"
       ></canvas>
 
-      <!-- Minimal HUD shown during active gameplay -->
+      <!-- Complete Gameplay HUD shown during active gameplay -->
       <header class="hud hidden" id="hud" aria-live="polite">
-        <div class="hud-item">
-          <span class="hud-label">UNIT</span>
-          <span class="hud-value">G0845</span>
+        <div class="hud-group">
+          <div class="hud-item">
+            <span class="hud-label">LEVEL</span>
+            <span class="hud-value" id="hud-level">01</span>
+          </div>
+          <div class="hud-item">
+            <span class="hud-label">TIME</span>
+            <span class="hud-value" id="hud-timer">00:00</span>
+          </div>
+          <div class="hud-item">
+            <span class="hud-label">SCORE</span>
+            <span class="hud-value" id="hud-score">0000</span>
+          </div>
+          <div class="hud-item">
+            <span class="hud-label">OBJ</span>
+            <span class="hud-value" id="hud-objective">EVADE</span>
+          </div>
         </div>
-        <div class="hud-item">
-          <span class="hud-label">STATUS</span>
-          <span class="hud-value" id="hud-status">STANDBY</span>
+
+        <div class="hud-group">
+          <div class="hud-item hud-stealth">
+            <span class="hud-label">STEALTH</span>
+            <div class="stealth-bar" aria-label="Stealth meter">
+              <div class="stealth-fill" id="stealth-fill"></div>
+            </div>
+          </div>
+          <div class="hud-item">
+            <span class="hud-label">STATUS</span>
+            <span class="hud-pill status-safe" id="hud-status">SAFE</span>
+          </div>
         </div>
       </header>
+
+      <!-- Event notification toast for memory, hiding, detection, investigation -->
+      <div class="hud-toast hidden" id="hud-toast" role="status" aria-live="assertive"></div>
 
       <!-- Title Screen Overlay -->
       <section class="overlay" id="title-screen" aria-label="Title screen">
