@@ -88,13 +88,80 @@
     rafId: null,
   };
 
-  // Input state for WASD + Arrow keys
+  // Input state for WASD + Arrow keys + Sneak (Shift) / Sprint (Space)
   const keys = {
     up: false,
     down: false,
     left: false,
     right: false,
+    sneak: false,
+    sprint: false,
   };
+
+  // Noise profile settings for each player action
+  const NOISE_LEVELS = Object.freeze({
+    SNEAK: { radius: 42, interval: 0.55, color: "rgba(45, 212, 191, 0.45)", label: "QUIET" },
+    WALK: { radius: 95, interval: 0.42, color: "rgba(56, 189, 248, 0.5)", label: "WALK" },
+    SPRINT: { radius: 170, interval: 0.28, color: "rgba(251, 146, 60, 0.72)", label: "LOUD" },
+    HIDE: { radius: 55, interval: 0, color: "rgba(148, 163, 184, 0.55)", label: "RUSTLE" },
+  });
+
+  // Active expanding sound ripples for visual feedback
+  const soundRipples = [];
+
+  function emitSound(x, y, profile) {
+    if (!profile || profile.radius <= 0) return;
+
+    soundRipples.push({
+      x,
+      y,
+      radius: 8,
+      maxRadius: profile.radius,
+      color: profile.color,
+      life: 0.55,
+      maxLife: 0.55,
+    });
+
+    // Alert guards within hearing range (never interrupt an active visual chase)
+    for (const guard of guards) {
+      if (guard.state === GuardState.CHASING) continue;
+      const dist = Math.hypot(guard.x - x, guard.y - y);
+      if (dist <= profile.radius) {
+        rememberPlayerPosition(guard, x, y, "SOUND");
+        guard.state = GuardState.INVESTIGATING;
+        guard.investigatePhase = "MOVING";
+        guard.stateTimer = guard.searchDuration;
+        guard.pauseTimer = 0;
+      }
+    }
+  }
+
+  function updateSoundRipples(dt) {
+    for (let i = soundRipples.length - 1; i >= 0; i--) {
+      const r = soundRipples[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        soundRipples.splice(i, 1);
+        continue;
+      }
+      const progress = 1 - r.life / r.maxLife;
+      r.radius = 8 + (r.maxRadius - 8) * progress;
+    }
+  }
+
+  function drawSoundRipples() {
+    ctx.save();
+    for (const r of soundRipples) {
+      const alpha = Math.max(0, r.life / r.maxLife);
+      ctx.globalAlpha = alpha * 0.7;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // Player spawns in the open corridor of Entry West (col 2, row 4)
   const player = {
@@ -115,6 +182,8 @@
     nearbySpot: null,
     revealed: false,
     inRestricted: false,
+    noiseTimer: 0,
+    noiseLabel: "SILENT",
   };
 
   // Build hiding spots from all H (Tile.HIDE) tiles: Lockers, Storage, Shadow Zones
@@ -156,7 +225,8 @@
     if (state.mode !== GameState.PLAYING) return;
 
     if (player.isHidingInSpot) {
-      // Exit hiding spot
+      // Exit hiding spot with a subtle rustle sound
+      emitSound(player.x, player.y, NOISE_LEVELS.HIDE);
       player.isHidingInSpot = false;
       player.isHidden = false;
       player.revealed = false;
@@ -182,6 +252,7 @@
     player.activeSpot = spot;
     player.revealed = seenEntering;
     player.isHidden = !seenEntering;
+    emitSound(spot.x, spot.y, NOISE_LEVELS.HIDE);
   }
 
   // Configurable default settings for guard directional vision cones
@@ -227,6 +298,7 @@
         y: null,
         timestamp: 0,
         hasPosition: false,
+        source: "VISUAL", // "VISUAL" | "SOUND"
       },
       targetX: null,
       targetY: null,
@@ -313,6 +385,13 @@
       case "ArrowRight":
         keys.right = isPressed;
         return true;
+      case "ShiftLeft":
+      case "ShiftRight":
+        keys.sneak = isPressed;
+        return true;
+      case "Space":
+        keys.sprint = isPressed;
+        return true;
       default:
         return false;
     }
@@ -348,6 +427,8 @@
     keys.down = false;
     keys.left = false;
     keys.right = false;
+    keys.sneak = false;
+    keys.sprint = false;
   }
 
   function updatePlayer(dt) {
@@ -369,6 +450,18 @@
     if (keys.up) inputY -= 1;
     if (keys.down) inputY += 1;
 
+    // Adjust movement speed & noise profile based on Sneak (Shift) / Walk / Sprint (Space)
+    let speedMultiplier = 1;
+    let activeNoise = NOISE_LEVELS.WALK;
+    if (keys.sneak) {
+      speedMultiplier = 0.58;
+      activeNoise = NOISE_LEVELS.SNEAK;
+    } else if (keys.sprint) {
+      speedMultiplier = 1.38;
+      activeNoise = NOISE_LEVELS.SPRINT;
+    }
+    const maxMoveSpeed = player.speed * speedMultiplier;
+
     // Normalize diagonal input so diagonal speed matches cardinal speed
     const inputLen = Math.hypot(inputX, inputY);
     if (inputLen > 0) {
@@ -379,9 +472,9 @@
 
       // Clamp max velocity
       const speed = Math.hypot(player.vx, player.vy);
-      if (speed > player.speed) {
-        player.vx = (player.vx / speed) * player.speed;
-        player.vy = (player.vy / speed) * player.speed;
+      if (speed > maxMoveSpeed) {
+        player.vx = (player.vx / speed) * maxMoveSpeed;
+        player.vy = (player.vy / speed) * maxMoveSpeed;
       }
     } else {
       // Smooth deceleration
@@ -423,6 +516,17 @@
       while (diff < -Math.PI) diff += Math.PI * 2;
       player.angle += diff * Math.min(1, dt * 14);
       player.walkCycle += dt * (currentSpeed * 0.085);
+
+      // Emit periodic footstep sound ripples based on movement action
+      player.noiseLabel = activeNoise.label;
+      player.noiseTimer -= dt;
+      if (player.noiseTimer <= 0) {
+        emitSound(player.x, player.y, activeNoise);
+        player.noiseTimer = activeNoise.interval;
+      }
+    } else {
+      player.noiseLabel = "SILENT";
+      player.noiseTimer = 0.08;
     }
 
     // Check current tile status (hiding / restricted)
@@ -532,11 +636,12 @@
     return false;
   }
 
-  function rememberPlayerPosition(guard, x, y) {
+  function rememberPlayerPosition(guard, x, y, source = "VISUAL") {
     guard.memory.x = x;
     guard.memory.y = y;
     guard.memory.timestamp = state.elapsed;
     guard.memory.hasPosition = true;
+    guard.memory.source = source;
     guard.targetX = x;
     guard.targetY = y;
   }
@@ -626,6 +731,7 @@
     state.elapsed += dt;
     if (state.mode === GameState.PLAYING) {
       updatePlayer(dt);
+      updateSoundRipples(dt);
       updateGuards(dt);
     }
   }
@@ -1152,15 +1258,20 @@
       const mx = guard.memory.x;
       const my = guard.memory.y;
       const isInvestigating = guard.state === GuardState.INVESTIGATING;
-      const color = isInvestigating
-        ? `rgba(251, 191, 36, ${0.42 + pulse * 0.25})`
-        : `rgba(248, 113, 113, ${0.28 + pulse * 0.18})`;
+      const isSound = guard.memory.source === "SOUND";
+      const color = !isInvestigating
+        ? `rgba(248, 113, 113, ${0.28 + pulse * 0.18})`
+        : isSound
+          ? `rgba(56, 189, 248, ${0.42 + pulse * 0.25})`
+          : `rgba(251, 191, 36, ${0.42 + pulse * 0.25})`;
 
       ctx.save();
 
       // Subtle tether line from investigating guard to its remembered location
       if (isInvestigating) {
-        ctx.strokeStyle = "rgba(251, 191, 36, 0.22)";
+        ctx.strokeStyle = isSound
+          ? "rgba(56, 189, 248, 0.26)"
+          : "rgba(251, 191, 36, 0.22)";
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -1229,6 +1340,7 @@
     ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     drawFacility();
     if (state.mode === GameState.PLAYING) {
+      drawSoundRipples();
       drawMemoryMarkers();
       drawGuards();
       drawPlayer();
