@@ -921,6 +921,34 @@
     guard.investigatePhase = null;
   }
 
+  /**
+   * Coordinates nearby patrolling guards to investigate a fresh alert position
+   * without sharing stale data or overriding guards that already have a live chase.
+   */
+  function alertNearbyGuards(sourceGuard, x, y, radius = 240) {
+    const alertAge = sourceGuard ? state.elapsed - sourceGuard.memory.timestamp : 0;
+    if (alertAge > 1.0) return; // Never share outdated positions
+
+    let alertedCount = 0;
+    for (const guard of guards) {
+      if (guard === sourceGuard) continue;
+      if (guard.state !== GuardState.PATROLLING) continue;
+      const dist = Math.hypot(guard.x - x, guard.y - y);
+      if (dist <= radius) {
+        rememberPlayerPosition(guard, x, y, "RADIO");
+        guard.state = GuardState.INVESTIGATING;
+        guard.investigatePhase = "MOVING";
+        guard.stateTimer = guard.searchDuration;
+        guard.pauseTimer = 0;
+        alertedCount++;
+      }
+    }
+
+    if (alertedCount > 0 && sourceGuard) {
+      showNotification(`${sourceGuard.id} ALERTED NEARBY BACKUP`, "memory", 2.4);
+    }
+  }
+
   function updateGuards(dt) {
     for (const guard of guards) {
       const seesPlayer = canGuardSeePlayer(guard);
@@ -934,6 +962,7 @@
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
         if (newlySpotted) {
+          alertNearbyGuards(guard, player.x, player.y, 240);
           if (state.level === 1 && state.tutorialStep < 1) {
             state.tutorialStep = 1;
             state.objectiveText = "TUTORIAL 2/4";
@@ -1696,20 +1725,25 @@
       const mx = guard.memory.x;
       const my = guard.memory.y;
       const isInvestigating = guard.state === GuardState.INVESTIGATING;
-      const isSound = guard.memory.source === "SOUND";
+      const source = guard.memory.source;
       const color = !isInvestigating
         ? `rgba(248, 113, 113, ${0.28 + pulse * 0.18})`
-        : isSound
+        : source === "SOUND"
           ? `rgba(56, 189, 248, ${0.42 + pulse * 0.25})`
-          : `rgba(251, 191, 36, ${0.42 + pulse * 0.25})`;
+          : source === "RADIO"
+            ? `rgba(192, 132, 252, ${0.45 + pulse * 0.25})`
+            : `rgba(251, 191, 36, ${0.42 + pulse * 0.25})`;
 
       ctx.save();
 
       // Subtle tether line from investigating guard to its remembered location
       if (isInvestigating) {
-        ctx.strokeStyle = isSound
-          ? "rgba(56, 189, 248, 0.26)"
-          : "rgba(251, 191, 36, 0.22)";
+        ctx.strokeStyle =
+          source === "SOUND"
+            ? "rgba(56, 189, 248, 0.26)"
+            : source === "RADIO"
+              ? "rgba(192, 132, 252, 0.28)"
+              : "rgba(251, 191, 36, 0.22)";
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
