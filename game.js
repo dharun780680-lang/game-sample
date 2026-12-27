@@ -223,8 +223,9 @@
 
       if (player.x >= minX && player.x <= maxX && player.y >= minY && player.y <= maxY) {
         h.cooldown = 1.6;
+        adjustScore(SCORE_RULES.ALARM_PENALTY);
         emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
-        showNotification("LASER TRIPPED! GUARDS ALERTED", "danger", 2.4);
+        showNotification(`LASER TRIPPED! (${SCORE_RULES.ALARM_PENALTY})`, "danger", 2.4);
       }
     }
 
@@ -241,9 +242,10 @@
         const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - light.angle));
         if (diff <= light.halfAngle && hasLineOfSight(light.x, light.y, player.x, player.y)) {
           light.cooldown = 2.0;
+          adjustScore(SCORE_RULES.ALARM_PENALTY);
           emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
           alertNearbyGuards(null, player.x, player.y, 260);
-          showNotification("SECURITY LIGHT SPOTTED YOU!", "danger", 2.2);
+          showNotification(`SECURITY LIGHT SPOTTED YOU! (${SCORE_RULES.ALARM_PENALTY})`, "danger", 2.2);
         }
       }
     }
@@ -259,8 +261,9 @@
       const dist = Math.hypot(player.x - zone.x, player.y - zone.y);
       if (dist <= zone.radius + player.radius * 0.5) {
         zone.cooldown = 1.8;
+        adjustScore(SCORE_RULES.ALARM_PENALTY);
         emitSound(player.x, player.y, NOISE_LEVELS.SPRINT);
-        showNotification("SENSOR ZONE TRIGGERED!", "danger", 2.0);
+        showNotification(`SENSOR ZONE TRIGGERED! (${SCORE_RULES.ALARM_PENALTY})`, "danger", 2.0);
       }
     }
 
@@ -411,12 +414,31 @@
   const caughtScreen = document.getElementById("caught-screen");
   const retryBtn = document.getElementById("retry-btn");
 
+  // Scoring & difficulty progression rules
+  const SCORE_RULES = Object.freeze({
+    CARD_COLLECT: 300,
+    LEVEL_COMPLETE: 500,
+    GHOST_BONUS: 300,
+    SPEED_MAX_BONUS: 250,
+    EFFECTIVE_HIDE_BONUS: 75,
+    DETECTED_PENALTY: -100,
+    ALARM_PENALTY: -50,
+    CAUGHT_PENALTY: -150,
+  });
+
+  const DIFFICULTY = Object.freeze({
+    1: { parTime: 45, searchDuration: 3.6, label: "STANDARD" },
+    2: { parTime: 75, searchDuration: 4.5, label: "HIGH SECURITY" },
+  });
+
   const state = {
     mode: GameState.TITLE,
     lastTime: 0,
     elapsed: 0,
     playTime: 0,
     score: 0,
+    detections: 0,
+    hideSaves: 0,
     level: 1,
     objectiveText: "TUTORIAL 1/4",
     tutorialStep: 0,
@@ -424,6 +446,10 @@
     toastTimer: 0,
     rafId: null,
   };
+
+  function adjustScore(delta) {
+    state.score = Math.max(0, state.score + delta);
+  }
 
   function showNotification(message, tone = "info", duration = 2.2) {
     if (!hudToast) return;
@@ -1116,13 +1142,23 @@
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
         if (newlySpotted) {
+          state.detections += 1;
+          adjustScore(SCORE_RULES.DETECTED_PENALTY);
           alertNearbyGuards(guard, player.x, player.y, 240);
           if (state.level === 1 && state.tutorialStep < 1) {
             state.tutorialStep = 1;
             state.objectiveText = "TUTORIAL 2/4";
-            showNotification("SPOTTED! BREAK LINE OF SIGHT OR PRESS E TO HIDE", "danger", 3.2);
+            showNotification(
+              `SPOTTED! (${SCORE_RULES.DETECTED_PENALTY}) BREAK SIGHT OR PRESS E TO HIDE`,
+              "danger",
+              3.2
+            );
           } else {
-            showNotification(`${guard.id} DETECTED YOU!`, "danger", 2.2);
+            showNotification(
+              `${guard.id} DETECTED YOU! (${SCORE_RULES.DETECTED_PENALTY})`,
+              "danger",
+              2.2
+            );
           }
         }
       } else if (guard.state === GuardState.CHASE) {
@@ -1195,11 +1231,20 @@
             clearGuardMemory(guard);
             guard.state = GuardState.RETURN;
             guard.pauseTimer = 0.2;
+            if (player.isHidden) {
+              state.hideSaves += 1;
+              adjustScore(SCORE_RULES.EFFECTIVE_HIDE_BONUS);
+              showNotification(
+                `EVADED IN HIDING! (+${SCORE_RULES.EFFECTIVE_HIDE_BONUS})`,
+                "hidden",
+                2.4
+              );
+            }
             if (state.level === 1 && state.tutorialStep === 2 && !state.tutorialDone) {
               state.tutorialStep = 3;
               state.tutorialDone = true;
               state.objectiveText = "COMPLETE";
-              state.score += 250;
+              adjustScore(250);
               showNotification("ESCAPED! GUARD FORGOT YOUR POSITION (+250)", "hidden", 3.6);
             }
           }
@@ -1279,6 +1324,8 @@
 
     state.playTime = 0;
     state.score = 0;
+    state.detections = 0;
+    state.hideSaves = 0;
     state.tutorialStep = 0;
     state.tutorialDone = false;
     state.objectiveText = "GET CARD";
@@ -1294,17 +1341,36 @@
       const dCard = Math.hypot(player.x - accessCard.x, player.y - accessCard.y);
       if (dCard <= player.radius + accessCard.radius + 4) {
         accessCard.collected = true;
-        state.score += 300;
+        adjustScore(SCORE_RULES.CARD_COLLECT);
         state.objectiveText = "REACH EXIT";
-        showNotification("ACCESS CARD ACQUIRED! REACH THE EXIT (+300)", "hidden", 3.2);
+        showNotification(
+          `ACCESS CARD ACQUIRED! (+${SCORE_RULES.CARD_COLLECT}) REACH EXIT`,
+          "hidden",
+          3.2
+        );
       }
     } else {
       const dExit = Math.hypot(player.x - exitZone.x, player.y - exitZone.y);
       if (dExit <= player.radius + exitZone.radius + 2) {
         state.mode = GameState.COMPLETE;
-        state.score += 500;
+        const diff = DIFFICULTY[state.level] || DIFFICULTY[1];
+        const speedBonus = Math.round(
+          Math.max(0, 1 - state.playTime / diff.parTime) * SCORE_RULES.SPEED_MAX_BONUS
+        );
+        const ghostBonus = state.detections === 0 ? SCORE_RULES.GHOST_BONUS : 0;
+        adjustScore(SCORE_RULES.LEVEL_COMPLETE + speedBonus + ghostBonus);
+
+        const rank =
+          state.score >= 1200
+            ? "S"
+            : state.score >= 900
+              ? "A"
+              : state.score >= 600
+                ? "B"
+                : "C";
+
         if (completeStats) {
-          completeStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")}`;
+          completeStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")} • Detections: ${state.detections} • Rank: ${rank}`;
         }
         if (replayBtn) {
           replayBtn.textContent = state.level === 1 ? "Next Level" : "Play Again";
@@ -1322,6 +1388,7 @@
       const dist = Math.hypot(player.x - guard.x, player.y - guard.y);
       if (dist <= player.radius + guard.radius + 3) {
         state.mode = GameState.CAUGHT;
+        adjustScore(SCORE_RULES.CAUGHT_PENALTY);
         caughtScreen.classList.remove("hidden");
         hud.classList.add("hidden");
         return;
