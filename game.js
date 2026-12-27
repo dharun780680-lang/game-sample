@@ -113,8 +113,25 @@
     inRestricted: false,
   };
 
-  function createGuard({ id, waypoints, patrolSpeed = 62, loop = false, startIndex = 0 }) {
+  // Configurable default settings for guard directional vision cones
+  const VISION_DEFAULTS = Object.freeze({
+    range: 140,
+    angleDeg: 84, // total cone width in degrees (half-angle = 42 deg)
+    rayCount: 44, // number of rays for smooth wall-occluded cones
+    stepSize: 4, // ray-march precision in pixels
+  });
+
+  function createGuard({
+    id,
+    waypoints,
+    patrolSpeed = 62,
+    loop = false,
+    startIndex = 0,
+    visionRange = VISION_DEFAULTS.range,
+    visionAngleDeg = VISION_DEFAULTS.angleDeg,
+  }) {
     const start = waypoints[startIndex];
+    const clampedAngleDeg = Math.max(20, Math.min(180, visionAngleDeg));
     return {
       id,
       x: start.x * TILE_SIZE,
@@ -131,8 +148,9 @@
       patrolSpeed,
       investigateSpeed: patrolSpeed * 1.15,
       chaseSpeed: patrolSpeed * 1.65,
-      visionRange: 135,
-      visionHalfAngle: Math.PI * 0.24,
+      visionRange,
+      visionAngleDeg: clampedAngleDeg,
+      visionHalfAngle: ((clampedAngleDeg * Math.PI) / 180) * 0.5,
       memory: {
         x: null,
         y: null,
@@ -832,24 +850,80 @@
     }
   }
 
-  function drawGuard(guard) {
-    const colors = getGuardColors(guard.state);
-    const stride = guard.isMoving ? Math.sin(guard.walkCycle) : 0;
+  /**
+   * Casts a single vision ray from (originX, originY) along `angle` up to `maxRange`.
+   * Stops cleanly at solid walls and obstacles for accurate line-of-sight occlusion.
+   */
+  function castVisionRay(originX, originY, angle, maxRange) {
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const step = VISION_DEFAULTS.stepSize;
 
-    // Vision cone drawn in world space under the guard
+    for (let dist = step; dist <= maxRange; dist += step) {
+      const rx = originX + dx * dist;
+      const ry = originY + dy * dist;
+      const col = Math.floor(rx / TILE_SIZE);
+      const row = Math.floor(ry / TILE_SIZE);
+      if (isSolidTile(getTileAt(col, row))) {
+        return { x: rx, y: ry, dist, hitWall: true };
+      }
+    }
+
+    return {
+      x: originX + dx * maxRange,
+      y: originY + dy * maxRange,
+      dist: maxRange,
+      hitWall: false,
+    };
+  }
+
+  function drawVisionCone(guard, colors) {
+    const rays = VISION_DEFAULTS.rayCount;
+    const startAngle = guard.angle - guard.visionHalfAngle;
+    const angleStep = (guard.visionHalfAngle * 2) / rays;
+
     ctx.save();
-    ctx.translate(guard.x, guard.y);
-    ctx.rotate(guard.angle);
-
     ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, guard.visionRange, -guard.visionHalfAngle, guard.visionHalfAngle);
+    ctx.moveTo(guard.x, guard.y);
+
+    for (let i = 0; i <= rays; i++) {
+      const rayAngle = startAngle + i * angleStep;
+      const hit = castVisionRay(guard.x, guard.y, rayAngle, guard.visionRange);
+      ctx.lineTo(hit.x, hit.y);
+    }
+
     ctx.closePath();
-    ctx.fillStyle = colors.cone;
+
+    // Radial gradient makes dangerous zones near the guard stronger than outer edges
+    const grad = ctx.createRadialGradient(
+      guard.x,
+      guard.y,
+      6,
+      guard.x,
+      guard.y,
+      guard.visionRange
+    );
+    grad.addColorStop(0, colors.cone);
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+    ctx.fillStyle = grad;
     ctx.fill();
     ctx.strokeStyle = colors.stroke;
     ctx.lineWidth = 1;
     ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawGuard(guard) {
+    const colors = getGuardColors(guard.state);
+    const stride = guard.isMoving ? Math.sin(guard.walkCycle) : 0;
+
+    // Wall-occluded directional vision cone drawn in world space under the guard
+    drawVisionCone(guard, colors);
+
+    ctx.save();
+    ctx.translate(guard.x, guard.y);
+    ctx.rotate(guard.angle);
 
     // Ground shadow
     ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
