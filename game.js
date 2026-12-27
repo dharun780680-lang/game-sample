@@ -159,6 +159,9 @@
       },
       targetX: null,
       targetY: null,
+      investigatePhase: null, // "MOVING" | "SEARCHING" | null
+      searchDuration: 4.0,
+      baseSearchAngle: 0,
       stateTimer: 0,
       pauseTimer: 0,
     };
@@ -455,6 +458,7 @@
     guard.memory.hasPosition = false;
     guard.targetX = null;
     guard.targetY = null;
+    guard.investigatePhase = null;
   }
 
   function updateGuards(dt) {
@@ -465,34 +469,51 @@
         // Store the player's last known position whenever detected
         rememberPlayerPosition(guard, player.x, player.y);
         guard.state = GuardState.CHASING;
+        guard.investigatePhase = null;
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
       } else if (guard.state === GuardState.CHASING) {
-        // Player disappeared -> investigate the remembered location first
+        // Player disappeared -> travel to the remembered location first
         guard.state = GuardState.INVESTIGATING;
-        guard.stateTimer = 3.2;
+        guard.investigatePhase = "MOVING";
+        guard.stateTimer = guard.searchDuration;
       }
 
       if (guard.state === GuardState.CHASING) {
         moveGuardToward(guard, player.x, player.y, guard.chaseSpeed, dt);
       } else if (guard.state === GuardState.INVESTIGATING) {
-        const hasTarget = guard.memory.hasPosition;
-        const reached =
-          !hasTarget ||
-          moveGuardToward(
+        if (!guard.memory.hasPosition) {
+          guard.state = GuardState.PATROLLING;
+          clearGuardMemory(guard);
+        } else if (guard.investigatePhase === "MOVING") {
+          const reached = moveGuardToward(
             guard,
             guard.memory.x,
             guard.memory.y,
             guard.investigateSpeed,
             dt
           );
-        if (reached) {
+          if (reached) {
+            // Arrived at LKP -> begin timed local area search
+            guard.investigatePhase = "SEARCHING";
+            guard.baseSearchAngle = guard.angle;
+            guard.stateTimer = guard.searchDuration;
+            guard.isMoving = false;
+          }
+        } else {
+          // SEARCHING phase: smoothly sweep gaze left and right for limited duration
+          guard.isMoving = false;
           guard.stateTimer -= dt;
-          // Sweep gaze while inspecting the remembered position
-          guard.angle += Math.sin(state.elapsed * 3.2) * dt * 1.6;
+          const progress = 1 - Math.max(0, guard.stateTimer / guard.searchDuration);
+          const sweepOffset = Math.sin(progress * Math.PI * 3) * (Math.PI * 0.55);
+          const targetAngle = guard.baseSearchAngle + sweepOffset;
+          guard.angle = rotateToward(guard.angle, targetAngle, 6, dt);
+
           if (guard.stateTimer <= 0) {
+            // Nothing found -> clear memory and smoothly return to patrol route
             guard.state = GuardState.PATROLLING;
             clearGuardMemory(guard);
+            guard.pauseTimer = 0.25;
           }
         }
       } else {
@@ -967,9 +988,29 @@
     ctx.fill();
     ctx.restore();
 
-    // Floating state badge (? / !) above guard
+    // Floating state badge (? / ! / countdown ring) above guard
     if (colors.badge) {
       ctx.save();
+      if (guard.state === GuardState.INVESTIGATING && guard.investigatePhase === "SEARCHING") {
+        const ratio = Math.max(0, guard.stateTimer / guard.searchDuration);
+        ctx.strokeStyle = "rgba(251, 191, 36, 0.25)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(guard.x, guard.y, guard.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = colors.accent;
+        ctx.beginPath();
+        ctx.arc(
+          guard.x,
+          guard.y,
+          guard.radius + 5,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * ratio
+        );
+        ctx.stroke();
+      }
+
       ctx.font = "800 13px ui-monospace, SFMono-Regular, Consolas, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
