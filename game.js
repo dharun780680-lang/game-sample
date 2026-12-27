@@ -82,6 +82,31 @@
     rafId: null,
   };
 
+  // Input state for WASD + Arrow keys
+  const keys = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+  };
+
+  // Player spawns in the open corridor of Entry West (col 2, row 4)
+  const player = {
+    x: 2.5 * TILE_SIZE,
+    y: 4.5 * TILE_SIZE,
+    vx: 0,
+    vy: 0,
+    radius: 9,
+    speed: 148,
+    accel: 1400,
+    friction: 1600,
+    angle: 0, // facing right
+    walkCycle: 0,
+    isMoving: false,
+    isHidden: false,
+    inRestricted: false,
+  };
+
   /**
    * Configure the canvas backing store for sharp HiDPI rendering
    * while keeping all drawing logic in the fixed 960x540 coordinate space.
