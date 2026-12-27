@@ -110,8 +110,79 @@
     walkCycle: 0,
     isMoving: false,
     isHidden: false,
+    isHidingInSpot: false,
+    activeSpot: null,
+    nearbySpot: null,
+    revealed: false,
     inRestricted: false,
   };
+
+  // Build hiding spots from all H (Tile.HIDE) tiles: Lockers, Storage, Shadow Zones
+  const HIDE_TYPES = ["LOCKER", "STORAGE", "SHADOW"];
+  const hidingSpots = [];
+  for (let row = 0; row < GRID_ROWS; row++) {
+    for (let col = 0; col < GRID_COLS; col++) {
+      if (mapGrid[row][col] === Tile.HIDE) {
+        const type = HIDE_TYPES[hidingSpots.length % HIDE_TYPES.length];
+        hidingSpots.push({
+          col,
+          row,
+          x: (col + 0.5) * TILE_SIZE,
+          y: (row + 0.5) * TILE_SIZE,
+          type,
+        });
+      }
+    }
+  }
+
+  function findNearbyHidingSpot(x, y, maxDist = TILE_SIZE * 0.85) {
+    let best = null;
+    let bestDist = maxDist;
+    for (const spot of hidingSpots) {
+      const d = Math.hypot(spot.x - x, spot.y - y);
+      if (d <= bestDist) {
+        best = spot;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  function getHidingSpotAt(col, row) {
+    return hidingSpots.find((s) => s.col === col && s.row === row) || null;
+  }
+
+  function toggleHidingSpot() {
+    if (state.mode !== GameState.PLAYING) return;
+
+    if (player.isHidingInSpot) {
+      // Exit hiding spot
+      player.isHidingInSpot = false;
+      player.isHidden = false;
+      player.revealed = false;
+      player.activeSpot = null;
+      return;
+    }
+
+    const spot = findNearbyHidingSpot(player.x, player.y);
+    if (!spot) return;
+
+    // Reveal condition: if a guard is actively chasing and has direct sight right now,
+    // the guard sees the player duck into the hiding spot!
+    const seenEntering = guards.some(
+      (g) => g.state === GuardState.CHASING && canGuardSeePlayer(g)
+    );
+
+    player.x = spot.x;
+    player.y = spot.y;
+    player.vx = 0;
+    player.vy = 0;
+    player.isMoving = false;
+    player.isHidingInSpot = true;
+    player.activeSpot = spot;
+    player.revealed = seenEntering;
+    player.isHidden = !seenEntering;
+  }
 
   // Configurable default settings for guard directional vision cones
   const VISION_DEFAULTS = Object.freeze({
@@ -257,6 +328,12 @@
       return;
     }
 
+    if (event.code === "KeyE" && !event.repeat) {
+      event.preventDefault();
+      toggleHidingSpot();
+      return;
+    }
+
     if (setKeyState(event.code, true)) {
       event.preventDefault();
     }
@@ -274,6 +351,17 @@
   }
 
   function updatePlayer(dt) {
+    // If inside a hiding spot, hold position until player presses E to exit
+    if (player.isHidingInSpot && player.activeSpot) {
+      player.nearbySpot = player.activeSpot;
+      player.isMoving = false;
+      player.isHidden = !player.revealed;
+      hudStatus.textContent = player.revealed
+        ? "EXPOSED!"
+        : `HIDDEN (${player.activeSpot.type})`;
+      return;
+    }
+
     let inputX = 0;
     let inputY = 0;
     if (keys.left) inputX -= 1;
@@ -341,13 +429,15 @@
     const col = Math.floor(player.x / TILE_SIZE);
     const row = Math.floor(player.y / TILE_SIZE);
     const currentTile = getTileAt(col, row);
-    player.isHidden = currentTile === Tile.HIDE;
+    player.nearbySpot = findNearbyHidingSpot(player.x, player.y);
+    player.isHidden = false;
+    player.revealed = false;
     player.inRestricted = currentTile === Tile.RESTRICTED;
 
-    if (player.isHidden) {
-      hudStatus.textContent = "HIDDEN";
-    } else if (player.inRestricted) {
+    if (player.inRestricted) {
       hudStatus.textContent = "RESTRICTED";
+    } else if (player.nearbySpot) {
+      hudStatus.textContent = `NEAR ${player.nearbySpot.type}`;
     } else {
       hudStatus.textContent = "ACTIVE";
     }
@@ -618,34 +708,61 @@
     ctx.strokeRect(x + 0.5, y + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
   }
 
-  function drawHideTile(x, y) {
-    // Recessed dark stealth alcove
+  function drawHideTile(x, y, col, row) {
+    const spot = getHidingSpotAt(col, row);
+    const type = spot ? spot.type : "SHADOW";
+
+    // Base recessed dark pad
     ctx.fillStyle = "#0e1722";
     ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
 
-    // Inner shadow pad
-    ctx.fillStyle = "rgba(30, 58, 95, 0.32)";
-    ctx.fillRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
-
-    // Dashed teal stealth border
-    ctx.save();
-    ctx.strokeStyle = "rgba(45, 212, 191, 0.45)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
-    ctx.strokeRect(x + 3.5, y + 3.5, TILE_SIZE - 7, TILE_SIZE - 7);
-    ctx.restore();
-
-    // Subtle diamond marker in center
-    const cx = x + TILE_SIZE / 2;
-    const cy = y + TILE_SIZE / 2;
-    ctx.fillStyle = "rgba(45, 212, 191, 0.35)";
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 4);
-    ctx.lineTo(cx + 4, cy);
-    ctx.lineTo(cx, cy + 4);
-    ctx.lineTo(cx - 4, cy);
-    ctx.closePath();
-    ctx.fill();
+    if (type === "LOCKER") {
+      // Metallic security locker alcove
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 3.5, y + 3.5, TILE_SIZE - 7, TILE_SIZE - 7);
+      // Locker door slats & handle
+      ctx.fillStyle = "rgba(148, 163, 184, 0.32)";
+      ctx.fillRect(x + 7, y + 7, TILE_SIZE - 14, 2);
+      ctx.fillRect(x + 7, y + 11, TILE_SIZE - 14, 2);
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(x + TILE_SIZE - 9, y + 17, 2, 4);
+    } else if (type === "STORAGE") {
+      // Shadowed storage tarp / crate nook
+      ctx.fillStyle = "rgba(30, 58, 95, 0.42)";
+      ctx.fillRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.5)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 3.5, y + 3.5, TILE_SIZE - 7, TILE_SIZE - 7);
+      // Diagonal tarp fold
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.25)";
+      ctx.beginPath();
+      ctx.moveTo(x + 5, y + TILE_SIZE - 5);
+      ctx.lineTo(x + TILE_SIZE - 5, y + 5);
+      ctx.stroke();
+    } else {
+      // Shadow zone
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+      ctx.save();
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(x + 3.5, y + 3.5, TILE_SIZE - 7, TILE_SIZE - 7);
+      ctx.restore();
+      const cx = x + TILE_SIZE / 2;
+      const cy = y + TILE_SIZE / 2;
+      ctx.fillStyle = "rgba(45, 212, 191, 0.35)";
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 4);
+      ctx.lineTo(cx + 4, cy);
+      ctx.lineTo(cx, cy + 4);
+      ctx.lineTo(cx - 4, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   function drawWallTile(x, y, col, row) {
@@ -756,7 +873,7 @@
             drawObstacleTile(x, y, col, row);
             break;
           case Tile.HIDE:
-            drawHideTile(x, y);
+            drawHideTile(x, y, col, row);
             break;
           case Tile.RESTRICTED:
             drawRestrictedTile(x, y, pulse);
@@ -1082,6 +1199,32 @@
     }
   }
 
+  function drawHidingPrompt() {
+    if (!player.nearbySpot) return;
+    const spot = player.nearbySpot;
+    const label = player.isHidingInSpot ? "[E] EXIT" : `[E] ${spot.type}`;
+
+    ctx.save();
+    ctx.font = "700 9px ui-monospace, SFMono-Regular, Consolas, monospace";
+    const width = ctx.measureText(label).width + 12;
+    const px = spot.x - width / 2;
+    const py = spot.y - TILE_SIZE * 0.5 - 18;
+
+    ctx.fillStyle = "rgba(8, 15, 26, 0.88)";
+    ctx.strokeStyle = player.revealed
+      ? "rgba(248, 113, 113, 0.8)"
+      : "rgba(45, 212, 191, 0.75)";
+    ctx.lineWidth = 1;
+    ctx.fillRect(px, py, width, 15);
+    ctx.strokeRect(px, py, width, 15);
+
+    ctx.fillStyle = player.revealed ? "#fca5a5" : "#5eead4";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, spot.x, py + 7.5);
+    ctx.restore();
+  }
+
   function render() {
     ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     drawFacility();
@@ -1089,6 +1232,7 @@
       drawMemoryMarkers();
       drawGuards();
       drawPlayer();
+      drawHidingPrompt();
     }
     drawArenaLegend();
   }
