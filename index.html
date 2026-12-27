@@ -48,6 +48,12 @@
             <span class="hud-label">STATUS</span>
             <span class="hud-pill status-safe" id="hud-status">SAFE</span>
           </div>
+          <button type="button" class="hud-icon-btn" id="mute-btn" title="Toggle Audio (M)" aria-label="Toggle audio">
+            SFX ON
+          </button>
+          <button type="button" class="hud-icon-btn" id="pause-btn" title="Pause (Esc / P)" aria-label="Pause game">
+            II
+          </button>
         </div>
       </header>
 
@@ -71,6 +77,23 @@
           <p class="hint">Press <kbd>Enter</kbd> or <kbd>Space</kbd> to begin</p>
         </div>
       </section>
+      <!-- Pause Menu Overlay -->
+      <section class="overlay hidden" id="pause-screen" aria-label="Game paused">
+        <div class="title-card">
+          <p class="eyebrow">MISSION PAUSED</p>
+          <h2 class="game-title">
+            <span class="title-code">Paused</span>
+            <span class="title-name">Sector Standby</span>
+          </h2>
+          <p class="tagline">Press <kbd>Esc</kbd> or <kbd>P</kbd> to resume operations.</p>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" id="resume-btn">Resume</button>
+            <button type="button" class="btn-secondary" id="pause-restart-btn">Restart</button>
+            <button type="button" class="btn-secondary" id="pause-menu-btn">Title</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Level Complete Overlay -->
       <section class="overlay hidden" id="level-complete-screen" aria-label="Level complete">
         <div class="title-card">

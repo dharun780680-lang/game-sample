@@ -281,6 +281,7 @@
         if (shouldOpen || !entityInside) {
           door.isOpen = shouldOpen;
           mapGrid[door.row][door.col] = shouldOpen ? Tile.FLOOR : Tile.WALL;
+          AudioEngine.door(shouldOpen);
         }
       }
     }
@@ -383,9 +384,92 @@
   const GameState = Object.freeze({
     TITLE: "TITLE",
     PLAYING: "PLAYING",
+    PAUSED: "PAUSED",
     COMPLETE: "COMPLETE",
     CAUGHT: "CAUGHT",
   });
+
+  // Procedural Web Audio synthesizer (no external files required)
+  const AudioEngine = (() => {
+    let audioCtx = null;
+    let muted = false;
+    let bgmTimer = null;
+    let bgmStep = 0;
+
+    function ensureContext() {
+      if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function playTone(freq, duration, type = "sine", volume = 0.05, endFreq = null) {
+      if (muted) return;
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    }
+
+    function startMusic() {
+      if (bgmTimer) return;
+      const bassNotes = [55, 55, 65.41, 49, 55, 55, 73.42, 65.41];
+      bgmTimer = setInterval(() => {
+        if (muted || state.mode !== GameState.PLAYING) return;
+        const note = bassNotes[bgmStep % bassNotes.length];
+        playTone(note, 0.42, "triangle", 0.025);
+        bgmStep++;
+      }, 620);
+    }
+
+    return {
+      isMuted: () => muted,
+      toggleMute: () => {
+        muted = !muted;
+        return muted;
+      },
+      unlock: () => {
+        ensureContext();
+        startMusic();
+      },
+      footstep: (loudness = 1) => playTone(95 + loudness * 28, 0.06, "triangle", 0.02 + loudness * 0.015, 48),
+      hide: () => playTone(260, 0.09, "sine", 0.035, 160),
+      alert: () => {
+        playTone(520, 0.12, "sawtooth", 0.04, 780);
+      },
+      door: (isOpen) => playTone(isOpen ? 120 : 180, 0.18, "square", 0.02, isOpen ? 200 : 95),
+      pickup: () => {
+        playTone(523.25, 0.12, "sine", 0.055);
+        setTimeout(() => playTone(659.25, 0.12, "sine", 0.055), 80);
+        setTimeout(() => playTone(783.99, 0.18, "sine", 0.06), 160);
+      },
+      victory: () => {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) =>
+          setTimeout(() => playTone(f, 0.24, "triangle", 0.06), i * 110)
+        );
+      },
+      defeat: () => {
+        [240, 196, 146.8].forEach((f, i) =>
+          setTimeout(() => playTone(f, 0.28, "sawtooth", 0.045, f * 0.8), i * 140)
+        );
+      },
+    };
+  })();
 
   const GuardState = Object.freeze({
     PATROL: "PATROL",
@@ -415,6 +499,12 @@
   const caughtScreen = document.getElementById("caught-screen");
   const caughtStats = document.getElementById("caught-stats");
   const retryBtn = document.getElementById("retry-btn");
+  const pauseScreen = document.getElementById("pause-screen");
+  const resumeBtn = document.getElementById("resume-btn");
+  const pauseRestartBtn = document.getElementById("pause-restart-btn");
+  const pauseMenuBtn = document.getElementById("pause-menu-btn");
+  const muteBtn = document.getElementById("mute-btn");
+  const pauseBtn = document.getElementById("pause-btn");
 
   // Scoring & difficulty progression rules
   const SCORE_RULES = Object.freeze({
@@ -705,6 +795,7 @@
     player.revealed = seenEntering;
     player.isHidden = !seenEntering;
     emitSound(spot.x, spot.y, NOISE_LEVELS.HIDE);
+    AudioEngine.hide();
     if (seenEntering) {
       showNotification("EXPOSED! GUARD SAW YOU HIDE", "danger", 2.4);
     } else {
@@ -789,10 +880,31 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
+  function togglePause() {
+    if (state.mode === GameState.PLAYING) {
+      state.mode = GameState.PAUSED;
+      pauseScreen?.classList.remove("hidden");
+    } else if (state.mode === GameState.PAUSED) {
+      state.mode = GameState.PLAYING;
+      pauseScreen?.classList.add("hidden");
+    }
+  }
+
+  function returnToTitle() {
+    state.mode = GameState.TITLE;
+    pauseScreen?.classList.add("hidden");
+    levelCompleteScreen?.classList.add("hidden");
+    caughtScreen?.classList.add("hidden");
+    hud?.classList.add("hidden");
+    titleScreen?.classList.remove("hidden");
+  }
+
   function startGame() {
     if (state.mode === GameState.PLAYING) return;
+    AudioEngine.unlock();
     state.mode = GameState.PLAYING;
     titleScreen.classList.add("hidden");
+    pauseScreen?.classList.add("hidden");
     hud.classList.remove("hidden");
     state.tutorialStep = 0;
     state.objectiveText = "TUTORIAL 1/4";
@@ -836,6 +948,18 @@
     ) {
       event.preventDefault();
       startGame();
+      return;
+    }
+
+    if (event.code === "Escape" || event.code === "KeyP") {
+      event.preventDefault();
+      togglePause();
+      return;
+    }
+
+    if (event.code === "KeyM") {
+      const isMuted = AudioEngine.toggleMute();
+      if (muteBtn) muteBtn.textContent = isMuted ? "SFX OFF" : "SFX ON";
       return;
     }
 
@@ -954,6 +1078,7 @@
       player.noiseTimer -= dt;
       if (player.noiseTimer <= 0) {
         emitSound(player.x, player.y, activeNoise);
+        AudioEngine.footstep(activeNoise === NOISE_LEVELS.SPRINT ? 1.4 : activeNoise === NOISE_LEVELS.SNEAK ? 0.35 : 0.8);
         player.noiseTimer = activeNoise.interval;
       }
     } else {
@@ -1144,6 +1269,7 @@
         guard.stateTimer = 0;
         guard.pauseTimer = 0;
         if (newlySpotted) {
+          AudioEngine.alert();
           state.detections += 1;
           adjustScore(SCORE_RULES.DETECTED_PENALTY);
           alertNearbyGuards(guard, player.x, player.y, 240);
@@ -1343,6 +1469,7 @@
       const dCard = Math.hypot(player.x - accessCard.x, player.y - accessCard.y);
       if (dCard <= player.radius + accessCard.radius + 4) {
         accessCard.collected = true;
+        AudioEngine.pickup();
         adjustScore(SCORE_RULES.CARD_COLLECT);
         state.objectiveText = "REACH EXIT";
         showNotification(
@@ -1355,6 +1482,7 @@
       const dExit = Math.hypot(player.x - exitZone.x, player.y - exitZone.y);
       if (dExit <= player.radius + exitZone.radius + 2) {
         state.mode = GameState.COMPLETE;
+        AudioEngine.victory();
         const diff = DIFFICULTY[state.level] || DIFFICULTY[1];
         const speedBonus = Math.round(
           Math.max(0, 1 - state.playTime / diff.parTime) * SCORE_RULES.SPEED_MAX_BONUS
@@ -1390,6 +1518,7 @@
       const dist = Math.hypot(player.x - guard.x, player.y - guard.y);
       if (dist <= player.radius + guard.radius + 3) {
         state.mode = GameState.CAUGHT;
+        AudioEngine.defeat();
         adjustScore(SCORE_RULES.CAUGHT_PENALTY);
         if (caughtStats) {
           caughtStats.textContent = `Time: ${formatTime(state.playTime)} • Score: ${String(Math.floor(state.score)).padStart(4, "0")} • Detections: ${state.detections}`;
@@ -2146,6 +2275,16 @@
       restartCompleteBtn.addEventListener("click", () => loadLevel(state.level));
     }
     if (retryBtn) retryBtn.addEventListener("click", () => loadLevel(state.level));
+    if (resumeBtn) resumeBtn.addEventListener("click", togglePause);
+    if (pauseRestartBtn) pauseRestartBtn.addEventListener("click", () => loadLevel(state.level));
+    if (pauseMenuBtn) pauseMenuBtn.addEventListener("click", returnToTitle);
+    if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
+    if (muteBtn) {
+      muteBtn.addEventListener("click", () => {
+        const isMuted = AudioEngine.toggleMute();
+        muteBtn.textContent = isMuted ? "SFX OFF" : "SFX ON";
+      });
+    }
 
     render();
     state.rafId = requestAnimationFrame(loop);
